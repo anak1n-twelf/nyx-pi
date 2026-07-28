@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SSID="${1:-}"
+PASS="${2:-}"
+
+[[ -n "$SSID" ]] || exit 2
+
+PROFILE="nyx-wifi-$(echo "$SSID" | sha256sum | cut -c1-10)"
+
+logger -t nyx-manager "WiFi connect requested: $SSID"
+
+# Reuse existing NYX profile if present
+if nmcli -t -f NAME connection show | grep -Fxq "$PROFILE"; then
+    nmcli connection delete "$PROFILE" >/dev/null 2>&1 || true
+fi
+
+nmcli connection add \
+    type wifi \
+    ifname wlan0 \
+    con-name "$PROFILE" \
+    ssid "$SSID" \
+    connection.autoconnect yes \
+    connection.autoconnect-priority 100
+
+if [[ -n "$PASS" ]]; then
+    nmcli connection modify "$PROFILE" \
+        wifi-sec.key-mgmt wpa-psk \
+        wifi-sec.psk "$PASS"
+fi
+
+if nmcli --wait 30 connection up "$PROFILE" ifname wlan0; then
+    logger -t nyx-manager "WiFi connected: $SSID"
+    exit 0
+fi
+
+logger -t nyx-manager "WiFi connection failed: $SSID"
+
+nmcli connection delete "$PROFILE" >/dev/null 2>&1 || true
+
+exit 1

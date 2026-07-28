@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Runtime
+*.log
+*.pid
+*.sock
+
+# Secrets
+.env
+*.env
+setup.env
+**/setup.env
+*.key
+*.pem
+*.secret
+
+# Local backups
+backups/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Temporary
+*.tmp
+*.swp
+*~

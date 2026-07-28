@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+
+import json
+import re
+import subprocess
+import sys
+
+
+def run(args, timeout=30):
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except Exception as exc:
+        class Result:
+            returncode = 1
+            stdout = ""
+            stderr = str(exc)
+        return Result()
+
+
+def response(ok, **extra):
+    payload = {"ok": bool(ok)}
+    payload.update(extra)
+    print(json.dumps(payload))
+    return 0 if ok else 1
+
+
+def channel(freq):
+    try:
+        freq = int(freq)
+    except Exception:
+        return None
+
+    if freq == 2484:
+        return 14
+    if 2412 <= freq <= 2472:
+        return (freq - 2407) // 5
+    if 5000 <= freq <= 5895:
+        return (freq - 5000) // 5
+    if 5955 <= freq <= 7115:
+        return (freq - 5950) // 5
+
+    return None
+
+
+def valid_ssid(value):
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 32
+        and not any(ord(ch) < 32 for ch in value)
+    )
+
+
+def scan():
+    result = run(
+        ["iw", "dev", "wlan0", "scan"],
+        timeout=25,
+    )
+
+    if result.returncode != 0:
+        return response(
+            False,
+            error=result.stderr.strip() or "iw scan failed",
+            networks=[],
+        )
+
+    blocks = re.split(r"\n(?=BSS\s)", result.stdout)
+    found = {}
+
+    for block in blocks:
+        sm = re.search(
+            r"^\s*SSID:\s*(.*)$",
+            block,
+            re.M,
+        )
+
+        if not sm:
+            continue
+
+        ssid = sm.group(1).strip()
+
+        if not ssid:
+            continue
+
+        sig = re.search(
+            r"^\s*signal:\s*(-?\d+(?:\.\d+)?)",
+            block,
+            re.M,
+        )
+
+        frq = re.search(
+            r"^\s*freq:\s*(\d+)",
+            block,
+            re.M,
+        )
+
+        signal = (
+            float(sig.group(1))
+            if sig
+            else -100.0
+        )
+
+        frequency = (
+            int(frq.group(1))
+            if frq
+            else None
+        )
+
+        upper = block.upper()
+
+        if "SAE" in upper:
+            security = "WPA3"
+        elif "RSN:" in upper:
+            security = "WPA2"
+        elif "WPA:" in upper:
+            security = "WPA"
+        else:
+            security = "Open"
+
+        first_line = (
+            block.splitlines()[0]
+            if block.splitlines()
+            else ""
+        )
+
+        associated = "-- associated" in first_line
+
+        percent = round(
+            max(
+                0,
+                min(
+                    100,
+                    2 * (signal + 100),
+                ),
+            )
+        )
+
+        item = {
+            "ssid": ssid,
+            "signal_dbm": signal,
+            "signal_percent": percent,
+            "frequency_mhz": frequency,
+            "channel": channel(frequency),
+            "security": security,
+            "connected": associated,
+        }
+
+        previous = found.get(ssid)
+
+        if (
+            previous is None
+            or signal > previous["signal_dbm"]
+        ):
+            found[ssid] = item
+
+    networks = sorted(
+        found.values(),
+        key=lambda x: (
+            not x["connected"],
+            -x["signal_dbm"],
+            x["ssid"].lower(),
+        ),
+    )
+
+    return response(
+        True,
+        networks=networks,
+    )
+
+
+def saved():
+    result = run([
+        "nmcli",
+        "-t",
+        "-f",
+        "NAME,TYPE,DEVICE,AUTOCONNECT",
+        "connection",
+        "show",
+    ])
+
+    if result.returncode != 0:
+        return response(
+            False,
+            error=result.stderr.strip(),
+            networks=[],
+        )
+
+    rows = []
+
+    for line in result.stdout.splitlines():
+        parts = line.split(":")
+
+        if len(parts) < 4:
+            continue
+
+        name = parts[0].replace(r"\:", ":")
+        typ = parts[1]
+        device = parts[2]
+        autoconnect = parts[3]
+
+        if typ not in {
+            "802-11-wireless",
+            "wifi",
+        }:
+            continue
+
+        rows.append({
+            "ssid": name,
+            "active": device == "wlan0",
+            "device": device,
+            "autoconnect": autoconnect == "yes",
+        })
+
+    rows.sort(
+        key=lambda x: (
+            not x["active"],
+            x["ssid"].lower(),
+        )
+    )
+
+    return response(
+        True,
+        networks=rows,
+    )
+
+
+def connect(payload):
+    ssid = str(
+        payload.get("ssid", "")
+    ).strip()
+
+    password = str(
+        payload.get("password", "")
+        or ""
+    )
+
+    hidden = bool(
+        payload.get("hidden", False)
+    )
+
+    if not valid_ssid(ssid):
+        return response(
+            False,
+            error="Invalid SSID",
+        )
+
+    # Re-use saved profile when no password was supplied.
+    saved_profiles = run([
+        "nmcli",
+        "-t",
+        "-f",
+        "NAME,TYPE",
+        "connection",
+        "show",
+    ])
+
+    is_saved = False
+
+    for line in saved_profiles.stdout.splitlines():
+        parts = line.split(":", 1)
+
+        if len(parts) != 2:
+            continue
+
+        if (
+            parts[0].replace(r"\:", ":") == ssid
+            and parts[1] in {
+                "802-11-wireless",
+                "wifi",
+            }
+        ):
+            is_saved = True
+            break
+
+    if is_saved and not password:
+        result = run([
+            "nmcli",
+            "--wait",
+            "25",
+            "connection",
+            "up",
+            "id",
+            ssid,
+            "ifname",
+            "wlan0",
+        ])
+
+    else:
+        args = [
+            "nmcli",
+            "--wait",
+            "25",
+            "device",
+            "wifi",
+            "connect",
+            ssid,
+        ]
+
+        if password:
+            args += [
+                "password",
+                password,
+            ]
+
+        if hidden:
+            args += [
+                "hidden",
+                "yes",
+            ]
+
+        args += [
+            "ifname",
+            "wlan0",
+        ]
+
+        result = run(args)
+
+    return response(
+        result.returncode == 0,
+        output=result.stdout.strip(),
+        error=result.stderr.strip(),
+    )
+
+
+def disconnect():
+    result = run([
+        "nmcli",
+        "--wait",
+        "15",
+        "device",
+        "disconnect",
+        "wlan0",
+    ])
+
+    return response(
+        result.returncode == 0,
+        output=result.stdout.strip(),
+        error=result.stderr.strip(),
+    )
+
+
+def radio(payload):
+    """
+    Nyx-Pi safety policy:
+
+    The Wi-Fi radio may NEVER be disabled remotely.
+    Recovery mode requires wlan0 to remain powered.
+    """
+
+    return response(
+        False,
+        error=(
+            "Wi-Fi radio power is protected by Nyx-Pi. "
+            "Disabling it would prevent Recovery mode."
+        ),
+    )
+
+
+def forget(payload):
+    ssid = str(
+        payload.get("ssid", "")
+    ).strip()
+
+    if not valid_ssid(ssid):
+        return response(
+            False,
+            error="Invalid SSID",
+        )
+
+    result = run([
+        "nmcli",
+        "connection",
+        "delete",
+        "id",
+        ssid,
+    ])
+
+    return response(
+        result.returncode == 0,
+        output=result.stdout.strip(),
+        error=result.stderr.strip(),
+    )
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        return response(
+            False,
+            error="Invalid JSON",
+        )
+
+    action = payload.get("action")
+
+    if action == "scan":
+        return scan()
+
+    if action == "saved":
+        return saved()
+
+    if action == "connect":
+        return connect(payload)
+
+    if action == "disconnect":
+        return disconnect()
+
+    if action == "radio":
+        return response(
+            False,
+            error=(
+                "Wi-Fi radio power is protected by Nyx-Pi. "
+                "Use disconnect/recovery instead."
+            ),
+        )
+
+    if action == "forget":
+        return forget(payload)
+
+    return response(
+        False,
+        error="Unsupported action",
+    )
+
+
+raise SystemExit(main())

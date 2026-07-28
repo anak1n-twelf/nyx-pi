@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+
+set -u
+
+IFACE="wlan0"
+AP_CONNECTION="nyx-setup"
+
+FAIL_COUNT=0
+FAIL_LIMIT=6
+
+logger -t nyx-wifi "NYX WiFi watchdog started"
+
+while true; do
+
+    STATE="$(nmcli -g GENERAL.STATE device show "$IFACE" 2>/dev/null || true)"
+    CONNECTION="$(nmcli -g GENERAL.CONNECTION device show "$IFACE" 2>/dev/null || true)"
+
+    if [[ "$CONNECTION" == "$AP_CONNECTION" ]]; then
+
+        FAIL_COUNT=0
+
+    elif [[ "$STATE" == 100* ]]; then
+
+        FAIL_COUNT=0
+
+    else
+
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+
+        logger -t nyx-wifi \
+            "WiFi unavailable ($FAIL_COUNT/$FAIL_LIMIT)"
+
+        if (( FAIL_COUNT >= FAIL_LIMIT )); then
+
+            logger -t nyx-wifi \
+                "Scanning WiFi before entering recovery mode"
+
+            /usr/local/sbin/nyx-wifi-scan || true
+
+            logger -t nyx-wifi \
+                "Starting NYX recovery hotspot"
+
+            nmcli connection up "$AP_CONNECTION" ifname "$IFACE" || true
+
+            FAIL_COUNT=0
+
+        fi
+
+    fi
+
+    sleep 10
+
+done

@@ -1,0 +1,69 @@
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+
+    server_name _;
+
+    # Apple captive portal detection
+    location = /hotspot-detect.html {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    location = /library/test/success.html {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    # Android captive portal detection
+    location = /generate_204 {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    location = /gen_204 {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    # Windows captive portal detection
+    location = /connecttest.txt {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    location = /ncsi.txt {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    # Other captive portal probes
+    location = /canonical.html {
+        return 302 http://10.42.0.1/setup;
+    }
+
+    # NYX Manager
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+
+    # NYX WebSocket endpoints
+    location /ws/ {
+        proxy_pass http://127.0.0.1:8080;
+
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_read_timeout 86400;
+        proxy_send_timeout 86400;
+    }
+
+}

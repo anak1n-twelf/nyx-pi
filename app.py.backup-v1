@@ -1,0 +1,411 @@
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+import subprocess
+import socket
+import psutil
+import os
+import time
+
+app = FastAPI(title="NYX Manager")
+
+
+def cmd(args):
+    try:
+        return subprocess.check_output(
+            args,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10
+        ).strip()
+    except Exception:
+        return ""
+
+
+def cpu_temp():
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            return round(int(f.read().strip()) / 1000, 1)
+    except Exception:
+        return None
+
+
+def uptime():
+    seconds = int(time.time() - psutil.boot_time())
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, _ = divmod(seconds, 60)
+
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+
+    return f"{hours}h {minutes}m"
+
+
+@app.get("/api/status")
+def status():
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+
+    ip = cmd([
+        "bash", "-c",
+        "ip -4 -o addr show wlan0 | awk '{print $4}' | cut -d/ -f1"
+    ])
+
+    connection = cmd([
+        "nmcli", "-g", "GENERAL.CONNECTION",
+        "device", "show", "wlan0"
+    ])
+
+    ssh = cmd(["systemctl", "is-active", "ssh"])
+
+    bt = cmd(["bluetoothctl", "show"])
+    bluetooth_powered = "Powered: yes" in bt
+
+    return {
+        "hostname": socket.gethostname(),
+        "ip": ip or "Not connected",
+        "connection": connection or "Not connected",
+        "ssh": ssh == "active",
+        "bluetooth": bluetooth_powered,
+        "cpu_percent": psutil.cpu_percent(),
+        "temperature": cpu_temp(),
+        "memory_percent": memory.percent,
+        "memory_used": round(memory.used / 1024**3, 2),
+        "memory_total": round(memory.total / 1024**3, 2),
+        "disk_percent": disk.percent,
+        "disk_free": round(disk.free / 1024**3, 1),
+        "uptime": uptime(),
+    }
+
+
+@app.get("/api/wifi")
+def wifi():
+    output = cmd([
+        "nmcli",
+        "-t",
+        "--escape", "no",
+        "-f", "ACTIVE,SSID,SIGNAL,SECURITY",
+        "device", "wifi", "list",
+        "--rescan", "yes"
+    ])
+
+    networks = {}
+
+    for line in output.splitlines():
+        parts = line.split(":", 3)
+
+        if len(parts) != 4:
+            continue
+
+        active, ssid, signal, security = parts
+
+        if not ssid or ssid == "--":
+            continue
+
+        try:
+            signal_value = int(signal)
+        except ValueError:
+            signal_value = 0
+
+        item = {
+            "ssid": ssid,
+            "signal": signal_value,
+            "security": security or "Open",
+            "active": active == "yes",
+        }
+
+        # Keep strongest AP for duplicate SSIDs
+        if ssid not in networks or signal_value > networks[ssid]["signal"]:
+            networks[ssid] = item
+
+    return sorted(
+        networks.values(),
+        key=lambda x: (not x["active"], -x["signal"])
+    )
+
+
+@app.get("/api/bluetooth")
+def bluetooth():
+    info = cmd(["bluetoothctl", "show"])
+
+    return {
+        "available": bool(info),
+        "powered": "Powered: yes" in info,
+        "pairable": "Pairable: yes" in info,
+        "discovering": "Discovering: yes" in info,
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return HTML
+   
+
+HTML = r"""
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>NYX Manager</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: #08090d;
+    color: #f5f5f7;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+header {
+    padding: 25px 30px;
+    border-bottom: 1px solid #20222a;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.logo {
+    font-size: 23px;
+    font-weight: 700;
+    letter-spacing: 3px;
+}
+
+.online {
+    color: #65ff9a;
+}
+
+.container {
+    max-width: 1100px;
+    margin: auto;
+    padding: 30px 20px;
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit,minmax(230px,1fr));
+    gap: 15px;
+}
+
+.card {
+    background: #111319;
+    border: 1px solid #262933;
+    border-radius: 13px;
+    padding: 20px;
+}
+
+.card h3 {
+    margin: 0 0 15px;
+    color: #9297a5;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+.big {
+    font-size: 27px;
+    font-weight: 600;
+}
+
+.small {
+    color: #969baa;
+    margin-top: 8px;
+}
+
+.section {
+    margin-top: 30px;
+}
+
+.network {
+    display: flex;
+    justify-content: space-between;
+    border-bottom: 1px solid #252833;
+    padding: 13px 0;
+}
+
+.network:last-child {
+    border: 0;
+}
+
+.signal {
+    color: #a8adba;
+}
+
+.badge {
+    background: #232630;
+    padding: 5px 9px;
+    border-radius: 8px;
+    font-size: 12px;
+}
+
+.active {
+    color: #65ff9a;
+}
+
+@media(max-width:600px) {
+    header { padding:20px; }
+    .container { padding:20px 15px; }
+}
+</style>
+</head>
+
+<body>
+
+<header>
+    <div class="logo">NYX</div>
+    <div id="online" class="online">● ONLINE</div>
+</header>
+
+<div class="container">
+
+<div class="grid">
+
+<div class="card">
+<h3>Network</h3>
+<div id="ip" class="big">Loading...</div>
+<div id="wifi" class="small"></div>
+</div>
+
+<div class="card">
+<h3>System</h3>
+<div id="cpu" class="big">--</div>
+<div id="temp" class="small"></div>
+</div>
+
+<div class="card">
+<h3>Memory</h3>
+<div id="ram" class="big">--</div>
+<div id="ramdetail" class="small"></div>
+</div>
+
+<div class="card">
+<h3>Bluetooth</h3>
+<div id="bluetooth" class="big">--</div>
+<div class="small">Built-in Bluetooth</div>
+</div>
+
+<div class="card">
+<h3>SSH</h3>
+<div id="ssh" class="big">--</div>
+<div id="sshaddress" class="small"></div>
+</div>
+
+<div class="card">
+<h3>Uptime</h3>
+<div id="uptime" class="big">--</div>
+<div id="storage" class="small"></div>
+</div>
+
+</div>
+
+
+<div class="section card">
+
+<h3>Available WiFi</h3>
+
+<div id="networks">
+Scanning...
+</div>
+
+</div>
+
+</div>
+
+
+<script>
+
+async function updateStatus() {
+
+    const r = await fetch('/api/status');
+    const s = await r.json();
+
+    document.getElementById('ip').textContent = s.ip;
+    document.getElementById('wifi').textContent = s.connection;
+
+    document.getElementById('cpu').textContent =
+        Math.round(s.cpu_percent) + '% CPU';
+
+    document.getElementById('temp').textContent =
+        s.temperature !== null
+        ? s.temperature + ' °C'
+        : 'Temperature unavailable';
+
+    document.getElementById('ram').textContent =
+        Math.round(s.memory_percent) + '%';
+
+    document.getElementById('ramdetail').textContent =
+        s.memory_used + ' / ' + s.memory_total + ' GB';
+
+    document.getElementById('bluetooth').innerHTML =
+        s.bluetooth
+        ? '<span class="active">● ON</span>'
+        : '○ OFF';
+
+    document.getElementById('ssh').innerHTML =
+        s.ssh
+        ? '<span class="active">● RUNNING</span>'
+        : 'STOPPED';
+
+    document.getElementById('sshaddress').textContent =
+        'ssh nyx@' + s.ip;
+
+    document.getElementById('uptime').textContent =
+        s.uptime;
+
+    document.getElementById('storage').textContent =
+        s.disk_free + ' GB free';
+
+}
+
+
+async function updateWifi() {
+
+    const r = await fetch('/api/wifi');
+    const networks = await r.json();
+
+    let html = '';
+
+    networks.forEach(n => {
+
+        html += `
+        <div class="network">
+            <div>
+                ${n.active ? '● ' : ''}
+                <strong>${escapeHtml(n.ssid)}</strong>
+                ${n.active ? '<span class="badge active">Connected</span>' : ''}
+            </div>
+
+            <div class="signal">
+                ${n.signal}% · ${escapeHtml(n.security)}
+            </div>
+        </div>
+        `;
+
+    });
+
+    document.getElementById('networks').innerHTML =
+        html || 'No WiFi networks found';
+}
+
+
+function escapeHtml(text) {
+    const d = document.createElement('div');
+    d.textContent = text;
+    return d.innerHTML;
+}
+
+
+updateStatus();
+updateWifi();
+
+setInterval(updateStatus, 5000);
+setInterval(updateWifi, 30000);
+
+</script>
+
+</body>
+</html>
+"""

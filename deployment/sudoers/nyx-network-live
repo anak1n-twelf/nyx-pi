@@ -1,0 +1,1 @@
+nyx ALL=(root) NOPASSWD: /usr/local/sbin/nyx-network-live

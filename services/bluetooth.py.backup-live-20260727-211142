@@ -1,0 +1,493 @@
+import re
+import subprocess
+from typing import Any
+
+
+MAC_RE = re.compile(
+    r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"
+)
+
+
+def run(
+    args: list[str],
+    timeout: int = 25,
+) -> tuple[int, str, str]:
+
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+
+        return (
+            proc.returncode,
+            proc.stdout.strip(),
+            proc.stderr.strip(),
+        )
+
+    except subprocess.TimeoutExpired:
+        return (
+            124,
+            "",
+            "Command timed out",
+        )
+
+    except Exception as exc:
+        return (
+            1,
+            "",
+            str(exc),
+        )
+
+
+def valid_mac(mac: str) -> bool:
+    return bool(
+        MAC_RE.fullmatch(
+            mac.strip()
+        )
+    )
+
+
+def controller_info() -> dict[str, Any]:
+
+    _, output, _ = run(
+        ["bluetoothctl", "show"],
+        timeout=8,
+    )
+
+    return {
+        "powered":
+            "Powered: yes" in output,
+
+        "pairable":
+            "Pairable: yes" in output,
+
+        "discoverable":
+            "Discoverable: yes" in output,
+
+        "discovering":
+            "Discovering: yes" in output,
+    }
+
+
+def device_info(
+    mac: str,
+) -> dict[str, Any]:
+
+    _, output, _ = run(
+        [
+            "bluetoothctl",
+            "info",
+            mac,
+        ],
+        timeout=8,
+    )
+
+    name = None
+    icon = None
+
+    for raw in output.splitlines():
+
+        line = raw.strip()
+
+        if line.startswith("Name:"):
+            name = (
+                line
+                .split(":", 1)[1]
+                .strip()
+            )
+
+        elif line.startswith("Icon:"):
+            icon = (
+                line
+                .split(":", 1)[1]
+                .strip()
+            )
+
+    return {
+        "mac": mac.upper(),
+        "name": name,
+        "icon": icon,
+
+        "paired":
+            "Paired: yes" in output,
+
+        "bonded":
+            "Bonded: yes" in output,
+
+        "trusted":
+            "Trusted: yes" in output,
+
+        "connected":
+            "Connected: yes" in output,
+    }
+
+
+def paired_devices() -> list[dict[str, Any]]:
+
+    _, output, _ = run(
+        [
+            "bluetoothctl",
+            "devices",
+            "Paired",
+        ],
+        timeout=8,
+    )
+
+    devices = []
+
+    for line in output.splitlines():
+
+        match = re.match(
+            r"^Device\s+"
+            r"([0-9A-Fa-f:]{17})"
+            r"\s+(.+)$",
+            line.strip(),
+        )
+
+        if not match:
+            continue
+
+        mac = match.group(1).upper()
+        fallback_name = match.group(2)
+
+        item = device_info(mac)
+
+        if not item["name"]:
+            item["name"] = fallback_name
+
+        item["rssi"] = None
+
+        devices.append(item)
+
+    return devices
+
+
+PROPERTY_PREFIXES = (
+    "RSSI:",
+    "TxPower:",
+    "Class:",
+    "Icon:",
+    "UUIDs:",
+    "ManufacturerData",
+    "ServiceData",
+    "AdvertisingFlags:",
+    "Appearance:",
+    "Alias:",
+    "Name:",
+    "ServicesResolved:",
+    "Connected:",
+    "Paired:",
+    "Bonded:",
+    "Trusted:",
+    "Blocked:",
+    "WakeAllowed:",
+    "LegacyPairing:",
+)
+
+
+def parse_scan(
+    output: str,
+) -> list[dict[str, Any]]:
+
+    devices: dict[
+        str,
+        dict[str, Any]
+    ] = {}
+
+
+    rssi_re = re.compile(
+        r"Device\s+"
+        r"([0-9A-Fa-f:]{17})"
+        r".*RSSI:"
+        r".*?\((-?\d+)\)"
+    )
+
+
+    device_re = re.compile(
+        r"Device\s+"
+        r"([0-9A-Fa-f:]{17})"
+        r"\s+(.+)$"
+    )
+
+
+    for raw in output.splitlines():
+
+        line = raw.strip()
+
+
+        # --------------------------
+        # RSSI update
+        # --------------------------
+
+        rssi_match = rssi_re.search(
+            line
+        )
+
+        if rssi_match:
+
+            mac = (
+                rssi_match
+                .group(1)
+                .upper()
+            )
+
+            rssi = int(
+                rssi_match.group(2)
+            )
+
+            devices.setdefault(
+                mac,
+                {
+                    "mac": mac,
+                    "name": None,
+                    "rssi": None,
+                },
+            )
+
+            devices[mac]["rssi"] = rssi
+
+            continue
+
+
+        # --------------------------
+        # Device/name
+        # --------------------------
+
+        match = device_re.search(
+            line
+        )
+
+        if not match:
+            continue
+
+
+        mac = (
+            match
+            .group(1)
+            .upper()
+        )
+
+        value = (
+            match
+            .group(2)
+            .strip()
+        )
+
+
+        devices.setdefault(
+            mac,
+            {
+                "mac": mac,
+                "name": None,
+                "rssi": None,
+            },
+        )
+
+
+        # Ignore BlueZ property updates.
+        if any(
+            value.startswith(prefix)
+            for prefix in PROPERTY_PREFIXES
+        ):
+            continue
+
+
+        # Ignore generated MAC alias:
+        # AA-BB-CC-DD-EE-FF
+        if value == mac.replace(
+            ":",
+            "-"
+        ):
+            continue
+
+
+        devices[mac]["name"] = value
+
+
+    result = []
+
+
+    for device in devices.values():
+
+        info = device_info(
+            device["mac"]
+        )
+
+
+        if (
+            not device["name"]
+            and info["name"]
+        ):
+            device["name"] = info["name"]
+
+
+        device.update(
+            {
+                "icon":
+                    info["icon"],
+
+                "paired":
+                    info["paired"],
+
+                "bonded":
+                    info["bonded"],
+
+                "trusted":
+                    info["trusted"],
+
+                "connected":
+                    info["connected"],
+            }
+        )
+
+
+        result.append(device)
+
+
+    result.sort(
+        key=lambda device: (
+            not device["connected"],
+            not device["paired"],
+            device["name"] is None,
+            -(
+                device["rssi"]
+                if device["rssi"]
+                is not None
+                else -999
+            ),
+        )
+    )
+
+
+    return result
+
+
+def scan_live(
+    seconds: int = 12,
+) -> list[dict[str, Any]]:
+
+    #
+    # THIS is the only discovery operation.
+    #
+    # No files.
+    # No application cache.
+    #
+
+    run(
+        [
+            "bluetoothctl",
+            "power",
+            "on",
+        ],
+        timeout=8,
+    )
+
+    run(
+        [
+            "bluetoothctl",
+            "scan",
+            "off",
+        ],
+        timeout=5,
+    )
+
+
+    _, output, error = run(
+        [
+            "bluetoothctl",
+            "--timeout",
+            str(seconds),
+            "scan",
+            "on",
+        ],
+        timeout=seconds + 5,
+    )
+
+
+    return parse_scan(
+        output + "\n" + error
+    )
+
+
+def action(
+    operation: str,
+    mac: str,
+    timeout: int = 40,
+) -> tuple[int, str, str]:
+
+    mac = mac.strip().upper()
+
+    if not valid_mac(mac):
+        return (
+            2,
+            "",
+            "Invalid Bluetooth MAC address",
+        )
+
+
+    return run(
+        [
+            "sudo",
+            "/usr/local/sbin/"
+            "nyx-bluetooth-action",
+            operation,
+            mac,
+        ],
+        timeout=timeout,
+    )
+
+
+def pair(
+    mac: str,
+) -> tuple[int, str, str]:
+
+    #
+    # DIRECT MAC.
+    #
+    # No scan.
+    # No name.
+    # No lookup.
+    #
+
+    return action(
+        "pair",
+        mac,
+        timeout=38,
+    )
+
+
+def connect(
+    mac: str,
+) -> tuple[int, str, str]:
+
+    return action(
+        "connect",
+        mac,
+        timeout=20,
+    )
+
+
+def disconnect(
+    mac: str,
+) -> tuple[int, str, str]:
+
+    return action(
+        "disconnect",
+        mac,
+        timeout=20,
+    )
+
+
+def forget(
+    mac: str,
+) -> tuple[int, str, str]:
+
+    return action(
+        "forget",
+        mac,
+        timeout=20,
+    )

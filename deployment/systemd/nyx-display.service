@@ -1,0 +1,23 @@
+[Unit]
+Description=NYX Physical Status Display
+After=NetworkManager.service bluetooth.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+User=nyx
+Group=nyx
+SupplementaryGroups=video
+
+WorkingDirectory=/home/nyx/nyx-display
+
+Environment=HOME=/home/nyx
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/home/nyx/nyx-manager/.venv/bin/python /home/nyx/nyx-display/display.py
+
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,195 @@
+async function loadBluetoothPage() {
+    const response = await fetch("/api/bluetooth/devices");
+    const data = await response.json();
+
+    const powered = document.getElementById("btPowered");
+    const pairable = document.getElementById("btPairable");
+    const discoverable = document.getElementById("btDiscoverable");
+    const container = document.getElementById("bluetoothDevices");
+
+    if (powered) {
+        powered.innerHTML = data.powered
+            ? '<span class="good">● On</span>'
+            : "Off";
+    }
+
+    if (pairable) {
+        pairable.textContent = data.pairable
+            ? "Enabled"
+            : "Disabled";
+    }
+
+    if (discoverable) {
+        discoverable.textContent = data.discoverable
+            ? "Visible"
+            : "Hidden";
+    }
+
+    if (!container) return;
+
+    if (!data.devices.length) {
+        container.innerHTML = `
+            <div class="placeholder">
+                <div class="placeholder-title">
+                    No Bluetooth devices found
+                </div>
+                <div class="placeholder-text">
+                    Put a keyboard or mouse into pairing mode and scan again.
+                </div>
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = data.devices.map(device => {
+        const name = device.name || "Unknown Bluetooth Device";
+        const signal = device.rssi !== null && device.rssi !== undefined
+            ? `${device.rssi} dBm`
+            : "";
+
+        let actions = "";
+
+        if (!device.paired) {
+            actions += `
+                <button class="action-small"
+                    onclick="pairBluetoothDevice('${device.mac}')">
+                    Pair
+                </button>
+            `;
+        }
+
+        if (device.paired && !device.connected) {
+            actions += `
+                <button class="action-small"
+                    onclick="connectBluetoothDevice('${device.mac}')">
+                    Connect
+                </button>
+            `;
+        }
+
+        if (device.connected) {
+            actions += `
+                <span class="state-active">● Connected</span>
+                <button class="action-small secondary"
+                    onclick="disconnectBluetoothDevice('${device.mac}')">
+                    Disconnect
+                </button>
+            `;
+        }
+
+        if (device.paired) {
+            actions += `
+                <button class="action-small danger"
+                    onclick="forgetBluetoothDevice('${device.mac}')">
+                    Forget
+                </button>
+            `;
+        }
+
+        return `
+            <div class="device-row">
+                <div>
+                    <div class="device-name">${escapeNyx(name)}</div>
+                    <div class="device-meta">
+                        ${escapeNyx(device.mac)}
+                        ${signal ? " · " + escapeNyx(signal) : ""}
+                    </div>
+                </div>
+
+                <div class="row-actions">
+                    ${actions}
+                </div>
+            </div>
+        `;
+    }).join("");
+}
+
+
+async function scanBluetoothDevices() {
+    const container = document.getElementById("bluetoothDevices");
+
+    if (container) {
+        container.innerHTML = `
+            <div class="placeholder">
+                <div class="placeholder-title">
+                    Looking for devices...
+                </div>
+                <div class="placeholder-text">
+                    Keep the device in pairing mode.
+                </div>
+            </div>
+        `;
+    }
+
+    await fetch("/api/bluetooth/scan", {
+        method: "POST"
+    });
+
+    let attempts = 0;
+
+    const poll = setInterval(async () => {
+        attempts++;
+        await loadBluetoothPage();
+
+        if (attempts >= 10) {
+            clearInterval(poll);
+        }
+    }, 2000);
+}
+
+
+async function bluetoothPost(endpoint, mac) {
+    const response = await fetch(
+        `/api/bluetooth/${endpoint}`,
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ mac })
+        }
+    );
+
+    return await response.json();
+}
+
+
+async function pairBluetoothDevice(mac) {
+    const result = await bluetoothPost("pair", mac);
+
+    if (!result.ok) {
+        alert(
+            result.error ||
+            "Pairing failed. Keep the device in pairing mode."
+        );
+    }
+
+    await loadBluetoothPage();
+}
+
+
+async function connectBluetoothDevice(mac) {
+    await bluetoothPost("connect", mac);
+    await loadBluetoothPage();
+}
+
+
+async function disconnectBluetoothDevice(mac) {
+    await bluetoothPost("disconnect", mac);
+    await loadBluetoothPage();
+}
+
+
+async function forgetBluetoothDevice(mac) {
+    if (!confirm("Forget this Bluetooth device?")) return;
+
+    await bluetoothPost("forget", mac);
+    await loadBluetoothPage();
+}
+
+
+function escapeNyx(value) {
+    const div = document.createElement("div");
+    div.textContent = String(value ?? "");
+    return div.innerHTML;
+}

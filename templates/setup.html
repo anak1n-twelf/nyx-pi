@@ -1,0 +1,162 @@
+
+<!doctype html>
+<html>
+<head>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>NYX Setup</title>
+
+
+<link rel="stylesheet" href="/static/css/setup.css">
+
+
+
+</head>
+
+<body>
+
+<div class="wrap">
+
+    <div class="brand">
+
+        <div class="logo">
+            N
+        </div>
+
+        <div class="name">
+            NYX
+        </div>
+
+        <div class="subtitle">
+            Friendly Wi-Fi Setup
+        </div>
+
+    </div>
+
+
+    <div id="networkPanel"
+         class="panel">
+
+        <div class="heading">
+
+            <h2>
+                Choose your Wi-Fi
+            </h2>
+
+            <p>
+                Select the network this device should use.
+            </p>
+
+        </div>
+
+
+        <div id="networks">
+
+            Loading nearby networks...
+
+        </div>
+
+
+        <div class="manual"
+             onclick="manualNetwork()">
+
+            Other network
+
+        </div>
+
+    </div>
+
+
+    <div id="connecting"
+         class="panel">
+
+        <div class="spinner"></div>
+
+        <div class="connect-title">
+            Connecting...
+        </div>
+
+        <div id="connectMessage"
+             class="connect-text">
+
+            NYX Setup will disconnect while
+            the Raspberry Pi joins the new Wi-Fi.
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<div id="modal"
+     class="modal">
+
+    <div class="dialog">
+
+        <h3 id="dialogSSID">
+            Wi-Fi
+        </h3>
+
+        <div class="dialog-sub">
+            Enter the network credentials.
+        </div>
+
+
+        <label id="ssidLabel"
+               style="display:none">
+
+            Network name
+
+        </label>
+
+        <input
+            id="ssidInput"
+            style="display:none"
+            placeholder="SSID">
+
+
+        <label>
+            Password
+        </label>
+
+        <input
+            id="passwordInput"
+            type="password"
+            placeholder="Wi-Fi password">
+
+
+        <div class="actions">
+
+            <button
+                class="action cancel"
+                onclick="closeModal()">
+
+                Cancel
+
+            </button>
+
+
+            <button
+                id="connectButton"
+                class="action connect"
+                onclick="connectWifi()">
+
+                Connect
+
+            </button>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<script src="/static/js/setup.js" defer></script>
+
+
+</body>
+</html>

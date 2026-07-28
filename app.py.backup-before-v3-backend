@@ -1,0 +1,2253 @@
+import json
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import psutil
+
+from fastapi import FastAPI, BackgroundTasks, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+
+app = FastAPI(title="NYX Manager")
+
+SCAN_CACHE = Path("/var/lib/nyx-manager/wifi-scan.json")
+AP_CONNECTION = "nyx-setup"
+
+
+# ============================================================
+# Helpers
+# ============================================================
+
+def cmd(args, timeout=10):
+    try:
+        return subprocess.check_output(
+            args,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+        ).strip()
+    except Exception:
+        return ""
+
+
+def connection_name():
+    return cmd([
+        "nmcli",
+        "-g",
+        "GENERAL.CONNECTION",
+        "device",
+        "show",
+        "wlan0",
+    ])
+
+
+def recovery_mode():
+    return connection_name() == AP_CONNECTION
+
+
+def ipv4():
+    return cmd([
+        "bash",
+        "-c",
+        "ip -4 -o addr show wlan0 | awk '{print $4}' | cut -d/ -f1",
+    ]) or "Not connected"
+
+
+def cpu_temp():
+    try:
+        value = Path(
+            "/sys/class/thermal/thermal_zone0/temp"
+        ).read_text().strip()
+
+        return round(int(value) / 1000, 1)
+
+    except Exception:
+        return None
+
+
+def uptime_text():
+    total = int(time.time() - psutil.boot_time())
+
+    days, total = divmod(total, 86400)
+    hours, total = divmod(total, 3600)
+    minutes, _ = divmod(total, 60)
+
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+
+    return f"{hours}h {minutes}m"
+
+
+def cached_networks():
+    try:
+        data = json.loads(SCAN_CACHE.read_text())
+
+        if isinstance(data, list):
+            return data
+
+    except Exception:
+        pass
+
+    return []
+
+
+# ============================================================
+# API
+# ============================================================
+
+@app.get("/api/status")
+def api_status():
+
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+
+    bt = cmd(["bluetoothctl", "show"])
+
+    conn = connection_name()
+
+    return {
+        "hostname": socket.gethostname(),
+        "ip": ipv4(),
+        "connection": conn or "Not connected",
+        "recovery": conn == AP_CONNECTION,
+        "ssh": cmd(["systemctl", "is-active", "ssh"]) == "active",
+        "bluetooth": "Powered: yes" in bt,
+        "cpu": round(psutil.cpu_percent(interval=0.05), 1),
+        "temperature": cpu_temp(),
+        "memory": round(memory.percent, 1),
+        "memory_used": round(memory.used / 1024**3, 2),
+        "memory_total": round(memory.total / 1024**3, 2),
+        "disk": round(disk.percent, 1),
+        "disk_free": round(disk.free / 1024**3, 1),
+        "uptime": uptime_text(),
+    }
+
+
+@app.get("/api/wifi")
+def api_wifi():
+
+    # In Recovery AP mode we use the scan cached before
+    # wlan0 was converted into an access point.
+    if recovery_mode():
+        return {
+            "source": "cache",
+            "networks": cached_networks(),
+        }
+
+    output = cmd([
+        "nmcli",
+        "-t",
+        "--escape",
+        "no",
+        "-f",
+        "IN-USE,SSID,SIGNAL,SECURITY",
+        "device",
+        "wifi",
+        "list",
+        "ifname",
+        "wlan0",
+    ])
+
+    networks = {}
+
+    for line in output.splitlines():
+
+        parts = line.split(":", 3)
+
+        if len(parts) != 4:
+            continue
+
+        active, ssid, signal, security = parts
+
+        if not ssid or ssid == "--":
+            continue
+
+        try:
+            strength = int(signal)
+        except ValueError:
+            strength = 0
+
+        item = {
+            "ssid": ssid,
+            "signal": strength,
+            "security": security or "Open",
+            "active": active == "*",
+        }
+
+        old = networks.get(ssid)
+
+        if old is None or strength > old["signal"]:
+            networks[ssid] = item
+
+        if active == "*" and ssid in networks:
+            networks[ssid]["active"] = True
+
+    return {
+        "source": "networkmanager",
+        "networks": sorted(
+            networks.values(),
+            key=lambda x: (
+                not x.get("active", False),
+                -x.get("signal", 0),
+            ),
+        ),
+    }
+
+
+@app.post("/api/wifi/rescan")
+def api_rescan():
+
+    if recovery_mode():
+        return {
+            "ok": False,
+            "message": "Scanning is unavailable while NYX Setup AP is active.",
+        }
+
+    try:
+        subprocess.run(
+            [
+                "sudo",
+                "/usr/local/sbin/nyx-wifi-scan",
+            ],
+            timeout=20,
+            check=False,
+        )
+
+        return {
+            "ok": True,
+        }
+
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": str(exc),
+        }
+
+
+class WifiConnect(BaseModel):
+    ssid: str
+    password: str = ""
+
+
+def start_wifi_connection(ssid, password):
+
+    # Give the browser enough time to receive our response
+    # before wlan0 stops being the NYX Setup AP.
+    time.sleep(3)
+
+    try:
+        subprocess.run(
+            [
+                "sudo",
+                "/usr/local/sbin/nyx-wifi-connect",
+                ssid,
+                password,
+            ],
+            timeout=45,
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    except Exception:
+        pass
+
+
+@app.post("/api/wifi/connect")
+def api_connect(
+    req: WifiConnect,
+    background_tasks: BackgroundTasks,
+):
+
+    # Until authentication is added, provisioning is only
+    # allowed while we're actually inside Recovery Mode.
+    if not recovery_mode():
+        raise HTTPException(
+            status_code=403,
+            detail="WiFi provisioning is only available in NYX Setup mode.",
+        )
+
+    ssid = req.ssid.strip()
+
+    if not ssid:
+        raise HTTPException(
+            status_code=400,
+            detail="SSID is required.",
+        )
+
+    if len(ssid.encode("utf-8")) > 32:
+        raise HTTPException(
+            status_code=400,
+            detail="SSID is too long.",
+        )
+
+    background_tasks.add_task(
+        start_wifi_connection,
+        ssid,
+        req.password,
+    )
+
+    return {
+        "ok": True,
+        "ssid": ssid,
+    }
+
+
+# ============================================================
+# Pages
+# ============================================================
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard():
+    return DASHBOARD_HTML
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup():
+    return SETUP_HTML
+
+
+# ============================================================
+# Dashboard UI
+# ============================================================
+
+DASHBOARD_HTML = r"""
+<!doctype html>
+<html>
+<head>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>NYX Manager</title>
+
+
+<style>
+
+:root {
+    --bg:#f5f7fb;
+    --panel:rgba(255,255,255,.72);
+    --panel-strong:rgba(255,255,255,.88);
+    --border:rgba(20,30,50,.08);
+    --border-soft:rgba(20,30,50,.05);
+    --text:#111827;
+    --muted:#6b7280;
+    --soft:#94a3b8;
+    --success:#22c55e;
+    --accent:#7c9cff;
+    --shadow:0 12px 40px rgba(20,30,50,.08);
+    --radius:24px;
+}
+
+* {
+    box-sizing:border-box;
+}
+
+html, body {
+    margin:0;
+    min-height:100%;
+}
+
+body {
+    color:var(--text);
+
+    font-family:
+        -apple-system,
+        BlinkMacSystemFont,
+        "SF Pro Display",
+        "Segoe UI",
+        Inter,
+        sans-serif;
+
+    background:
+        radial-gradient(
+            circle at 0% 0%,
+            rgba(169,200,255,.38),
+            transparent 30%
+        ),
+        radial-gradient(
+            circle at 100% 10%,
+            rgba(255,210,230,.30),
+            transparent 28%
+        ),
+        radial-gradient(
+            circle at 50% 100%,
+            rgba(205,224,255,.28),
+            transparent 35%
+        ),
+        linear-gradient(
+            180deg,
+            #fbfdff 0%,
+            #f3f6fb 100%
+        );
+
+    background-attachment:fixed;
+}
+
+.shell {
+    min-height:100vh;
+    display:grid;
+    grid-template-columns:235px minmax(0,1fr);
+}
+
+.sidebar {
+    position:sticky;
+    top:0;
+    height:100vh;
+
+    padding:24px 18px;
+
+    background:
+        rgba(255,255,255,.52);
+
+    backdrop-filter:
+        blur(20px)
+        saturate(145%);
+
+    border-right:
+        1px solid rgba(255,255,255,.75);
+}
+
+.brand {
+    display:flex;
+    align-items:center;
+    gap:14px;
+    padding:8px 10px 26px;
+}
+
+.logo {
+    width:44px;
+    height:44px;
+
+    display:grid;
+    place-items:center;
+
+    border-radius:16px;
+
+    color:#1f2937;
+    font-weight:800;
+
+    background:
+        linear-gradient(
+            180deg,
+            #ffffff,
+            #eef4ff
+        );
+
+    border:
+        1px solid rgba(20,30,50,.07);
+
+    box-shadow:
+        0 10px 30px rgba(30,50,90,.10);
+}
+
+.brand-name {
+    font-size:18px;
+    letter-spacing:1.5px;
+    font-weight:750;
+}
+
+.brand-sub {
+    margin-top:3px;
+    color:var(--muted);
+    font-size:11px;
+}
+
+.menu-title {
+    padding:12px 12px 8px;
+
+    color:#94a3b8;
+    font-size:10px;
+    letter-spacing:1.5px;
+
+    text-transform:uppercase;
+}
+
+.nav {
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+}
+
+.nav-item {
+    display:flex;
+    align-items:center;
+    gap:12px;
+
+    padding:12px 14px;
+
+    border-radius:16px;
+
+    color:#64748b;
+    text-decoration:none;
+
+    font-size:13px;
+    font-weight:550;
+
+    transition:
+        background .18s ease,
+        color .18s ease,
+        transform .18s ease;
+}
+
+.nav-item:hover {
+    color:#334155;
+    background:rgba(255,255,255,.55);
+}
+
+.nav-item.active {
+    color:#111827;
+
+    background:
+        rgba(255,255,255,.82);
+
+    border:
+        1px solid rgba(20,30,50,.07);
+
+    box-shadow:
+        0 8px 25px rgba(20,30,50,.07);
+}
+
+.dot {
+    width:8px;
+    height:8px;
+
+    border-radius:50%;
+
+    background:#cbd5e1;
+}
+
+.active .dot {
+    background:var(--accent);
+
+    box-shadow:
+        0 0 0 5px rgba(124,156,255,.12);
+}
+
+.main {
+    padding:38px 38px 55px;
+
+    max-width:1500px;
+    width:100%;
+    margin:auto;
+}
+
+.mobile-top {
+    display:none;
+}
+
+.topbar {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+
+    gap:20px;
+
+    margin-bottom:30px;
+}
+
+.eyebrow {
+    color:#94a3b8;
+
+    font-size:11px;
+    font-weight:600;
+
+    letter-spacing:1.6px;
+    text-transform:uppercase;
+}
+
+h1 {
+    margin:7px 0 0;
+
+    color:#0f172a;
+
+    font-size:34px;
+    font-weight:720;
+
+    letter-spacing:-1.1px;
+}
+
+.status-pill {
+    padding:10px 15px;
+
+    border-radius:999px;
+
+    border:
+        1px solid rgba(34,197,94,.13);
+
+    background:
+        rgba(255,255,255,.72);
+
+    color:var(--success);
+
+    font-size:11px;
+    font-weight:700;
+
+    box-shadow:
+        0 8px 25px rgba(20,30,50,.06);
+}
+
+.grid {
+    display:grid;
+
+    grid-template-columns:
+        repeat(4,minmax(0,1fr));
+
+    gap:16px;
+}
+
+.glass {
+    position:relative;
+    overflow:hidden;
+
+    border-radius:var(--radius);
+
+    border:
+        1px solid rgba(255,255,255,.88);
+
+    background:
+        linear-gradient(
+            145deg,
+            rgba(255,255,255,.85),
+            rgba(255,255,255,.62)
+        );
+
+    backdrop-filter:
+        blur(18px)
+        saturate(145%);
+
+    box-shadow:var(--shadow);
+}
+
+.card {
+    min-height:150px;
+    padding:23px;
+}
+
+.card-label {
+    color:#94a3b8;
+
+    font-size:11px;
+    font-weight:650;
+
+    letter-spacing:1px;
+    text-transform:uppercase;
+}
+
+.card-value {
+    margin-top:18px;
+
+    color:#111827;
+
+    font-size:25px;
+    font-weight:720;
+
+    letter-spacing:-.7px;
+}
+
+.card-meta {
+    margin-top:9px;
+
+    color:var(--muted);
+
+    font-size:12px;
+    line-height:1.5;
+}
+
+.good {
+    color:var(--success);
+}
+
+.section {
+    margin-top:18px;
+
+    padding:23px;
+
+    background:
+        rgba(255,255,255,.78);
+}
+
+.section-head {
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+
+    gap:20px;
+
+    margin-bottom:15px;
+}
+
+.section-title {
+    color:#0f172a;
+
+    font-size:17px;
+    font-weight:700;
+}
+
+.section-sub {
+    margin-top:5px;
+
+    color:var(--muted);
+
+    font-size:11px;
+}
+
+.button {
+    cursor:pointer;
+
+    padding:10px 15px;
+
+    border-radius:14px;
+
+    border:
+        1px solid rgba(20,30,50,.08);
+
+    color:#475569;
+
+    background:#ffffff;
+
+    font-size:12px;
+    font-weight:600;
+
+    box-shadow:
+        0 5px 18px rgba(20,30,50,.06);
+}
+
+.button:hover {
+    background:#f8fbff;
+}
+
+.button:disabled {
+    opacity:.5;
+}
+
+.wifi-list {
+    display:flex;
+    flex-direction:column;
+}
+
+.wifi-row {
+    display:grid;
+
+    grid-template-columns:
+        minmax(0,1fr)
+        90px
+        90px;
+
+    align-items:center;
+
+    gap:15px;
+
+    padding:16px 3px;
+
+    border-top:
+        1px solid var(--border-soft);
+}
+
+.wifi-row:first-child {
+    border-top:0;
+}
+
+.wifi-name {
+    color:#0f172a;
+
+    font-size:14px;
+    font-weight:650;
+}
+
+.wifi-security {
+    margin-top:4px;
+
+    color:#94a3b8;
+
+    font-size:11px;
+}
+
+.connected {
+    color:#16a34a;
+}
+
+.signal,
+.security {
+    color:#64748b;
+
+    font-size:12px;
+
+    text-align:right;
+}
+
+.recovery-banner {
+    display:none;
+
+    margin-bottom:18px;
+    padding:16px 18px;
+
+    color:#956400;
+
+    border:
+        1px solid rgba(245,191,66,.18);
+
+    background:
+        rgba(255,247,219,.76);
+}
+
+@media(max-width:1050px) {
+
+    .grid {
+        grid-template-columns:
+            repeat(2,minmax(0,1fr));
+    }
+
+}
+
+@media(max-width:750px) {
+
+    .shell {
+        display:block;
+    }
+
+    .sidebar {
+        display:none;
+    }
+
+    .main {
+        padding:20px 15px 40px;
+    }
+
+    .mobile-top {
+        display:flex;
+        align-items:center;
+        justify-content:space-between;
+
+        margin-bottom:22px;
+    }
+
+    .mobile-brand {
+        color:#0f172a;
+
+        font-weight:800;
+        letter-spacing:2px;
+    }
+
+    .topbar {
+        align-items:flex-start;
+    }
+
+    h1 {
+        font-size:27px;
+    }
+
+    .grid {
+        grid-template-columns:1fr 1fr;
+        gap:10px;
+    }
+
+    .card {
+        min-height:130px;
+        padding:17px;
+    }
+
+    .card-value {
+        font-size:20px;
+    }
+
+    .section {
+        padding:18px;
+    }
+
+    .wifi-row {
+        grid-template-columns:
+            minmax(0,1fr)
+            60px;
+    }
+
+    .security {
+        display:none;
+    }
+
+}
+
+</style>
+
+
+</head>
+
+<body>
+
+<div class="shell">
+
+<aside class="sidebar">
+
+    <div class="brand">
+
+        <div class="logo">N</div>
+
+        <div>
+            <div class="brand-name">NYX</div>
+            <div class="brand-sub">Smart Setup & Management</div>
+        </div>
+
+    </div>
+
+
+    <div class="menu-title">SYSTEM</div>
+
+    <nav class="nav">
+
+        <a class="nav-item active" href="#">
+            <span class="dot"></span>
+            Overview
+        </a>
+
+        <a class="nav-item" href="#">
+            <span class="dot"></span>
+            Network
+        </a>
+
+        <a class="nav-item" href="#">
+            <span class="dot"></span>
+            Bluetooth
+        </a>
+
+        <a class="nav-item" href="#">
+            <span class="dot"></span>
+            Terminal
+        </a>
+
+        <a class="nav-item" href="#">
+            <span class="dot"></span>
+            Display
+        </a>
+
+        <a class="nav-item" href="#">
+            <span class="dot"></span>
+            System
+        </a>
+
+    </nav>
+
+</aside>
+
+
+<main class="main">
+
+    <div class="mobile-top">
+        <div class="mobile-brand">NYX</div>
+        <div id="mobileStatus" class="status-pill">
+            ● ONLINE
+        </div>
+    </div>
+
+
+    <div id="recoveryBanner"
+         class="glass recovery-banner">
+
+        NYX is currently running in Recovery / Setup mode.
+
+    </div>
+
+
+    <div class="topbar">
+
+        <div>
+
+            <div class="eyebrow">
+                Welcome back
+            </div>
+
+            <h1 id="hostname">
+                nyx-pi
+            </h1>
+
+        </div>
+
+        <div id="online"
+             class="status-pill">
+
+            ● ONLINE
+
+        </div>
+
+    </div>
+
+
+    <div class="grid">
+
+        <div class="glass card">
+
+            <div class="card-label">
+                Network
+            </div>
+
+            <div id="ip"
+                 class="card-value">
+
+                ---
+
+            </div>
+
+            <div id="connection"
+                 class="card-meta">
+
+                Loading
+
+            </div>
+
+        </div>
+
+
+        <div class="glass card">
+
+            <div class="card-label">
+                Processor
+            </div>
+
+            <div id="cpu"
+                 class="card-value">
+
+                ---
+
+            </div>
+
+            <div id="temperature"
+                 class="card-meta">
+
+                ---
+
+            </div>
+
+        </div>
+
+
+        <div class="glass card">
+
+            <div class="card-label">
+                Memory
+            </div>
+
+            <div id="memory"
+                 class="card-value">
+
+                ---
+
+            </div>
+
+            <div id="memoryDetail"
+                 class="card-meta">
+
+                ---
+
+            </div>
+
+        </div>
+
+
+        <div class="glass card">
+
+            <div class="card-label">
+                Services
+            </div>
+
+            <div id="services"
+                 class="card-value good">
+
+                ---
+
+            </div>
+
+            <div id="uptime"
+                 class="card-meta">
+
+                ---
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <section class="glass section">
+
+        <div class="section-head">
+
+            <div>
+
+                <div class="section-title">
+                    Wi-Fi
+                </div>
+
+                <div id="wifiSource"
+                     class="section-sub">
+
+                    Nearby networks
+
+                </div>
+
+            </div>
+
+
+            <button
+                id="rescanButton"
+                class="button"
+                onclick="rescanWifi()">
+
+                ↻ Rescan
+
+            </button>
+
+        </div>
+
+
+        <div id="wifiList"
+             class="wifi-list">
+
+            Loading networks...
+
+        </div>
+
+    </section>
+
+
+</main>
+
+</div>
+
+
+<script>
+
+function esc(text) {
+
+    const el =
+        document.createElement("div");
+
+    el.textContent =
+        String(text ?? "");
+
+    return el.innerHTML;
+
+}
+
+
+async function loadStatus() {
+
+    try {
+
+        const response =
+            await fetch("/api/status");
+
+        const s =
+            await response.json();
+
+
+        document.getElementById(
+            "hostname"
+        ).textContent =
+            s.hostname;
+
+
+        document.getElementById(
+            "ip"
+        ).textContent =
+            s.ip;
+
+
+        document.getElementById(
+            "connection"
+        ).textContent =
+            s.recovery
+                ? "NYX Recovery Access Point"
+                : s.connection;
+
+
+        document.getElementById(
+            "cpu"
+        ).textContent =
+            Math.round(s.cpu) + "% CPU";
+
+
+        document.getElementById(
+            "temperature"
+        ).textContent =
+            s.temperature !== null
+                ? s.temperature + " °C"
+                : "Temperature unavailable";
+
+
+        document.getElementById(
+            "memory"
+        ).textContent =
+            Math.round(s.memory) + "%";
+
+
+        document.getElementById(
+            "memoryDetail"
+        ).textContent =
+            s.memory_used +
+            " / " +
+            s.memory_total +
+            " GB";
+
+
+        document.getElementById(
+            "services"
+        ).innerHTML =
+            s.ssh && s.bluetooth
+                ? "● Healthy"
+                : "● Attention";
+
+
+        document.getElementById(
+            "uptime"
+        ).textContent =
+            "Uptime " +
+            s.uptime +
+            " · " +
+            s.disk_free +
+            " GB free";
+
+
+        document.getElementById(
+            "recoveryBanner"
+        ).style.display =
+            s.recovery
+                ? "block"
+                : "none";
+
+
+        document.getElementById(
+            "rescanButton"
+        ).style.display =
+            s.recovery
+                ? "none"
+                : "block";
+
+
+    }
+
+    catch (error) {
+
+        document.getElementById(
+            "online"
+        ).textContent =
+            "● OFFLINE";
+
+    }
+
+}
+
+
+async function loadWifi() {
+
+    try {
+
+        const response =
+            await fetch("/api/wifi");
+
+        const data =
+            await response.json();
+
+
+        document.getElementById(
+            "wifiSource"
+        ).textContent =
+            data.source === "cache"
+                ? "Last scan before Recovery Mode"
+                : "Nearby networks";
+
+
+        let html = "";
+
+
+        data.networks.forEach(
+            network => {
+
+                html += `
+
+                <div class="wifi-row">
+
+                    <div>
+
+                        <div class="wifi-name
+                            ${network.active
+                            ? "connected"
+                            : ""}">
+
+                            ${network.active
+                            ? "● "
+                            : ""}
+
+                            ${esc(network.ssid)}
+
+                        </div>
+
+                        <div class="wifi-security">
+
+                            ${network.active
+                            ? "Connected"
+                            : "Available"}
+
+                        </div>
+
+                    </div>
+
+
+                    <div class="signal">
+
+                        ${network.signal}%
+
+                    </div>
+
+
+                    <div class="security">
+
+                        ${esc(network.security)}
+
+                    </div>
+
+                </div>
+
+                `;
+
+            }
+        );
+
+
+        document.getElementById(
+            "wifiList"
+        ).innerHTML =
+            html ||
+            '<div class="card-meta">No networks found.</div>';
+
+    }
+
+    catch (error) {
+
+        document.getElementById(
+            "wifiList"
+        ).textContent =
+            "Unable to load Wi-Fi networks.";
+
+    }
+
+}
+
+
+async function rescanWifi() {
+
+    const button =
+        document.getElementById(
+            "rescanButton"
+        );
+
+    button.disabled = true;
+    button.textContent = "Scanning...";
+
+
+    await fetch(
+        "/api/wifi/rescan",
+        {
+            method:"POST"
+        }
+    );
+
+
+    setTimeout(
+        async () => {
+
+            await loadWifi();
+
+            button.disabled = false;
+            button.textContent = "↻ Rescan";
+
+        },
+        1000
+    );
+
+}
+
+
+loadStatus();
+loadWifi();
+
+setInterval(
+    loadStatus,
+    5000
+);
+
+</script>
+
+</body>
+</html>
+"""
+
+
+# ============================================================
+# Captive Setup UI
+# ============================================================
+
+SETUP_HTML = r"""
+<!doctype html>
+<html>
+<head>
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>NYX Setup</title>
+
+
+<style>
+
+:root {
+    --text:#111827;
+    --muted:#6b7280;
+    --accent:#7c9cff;
+    --success:#22c55e;
+}
+
+* {
+    box-sizing:border-box;
+}
+
+body {
+    margin:0;
+
+    min-height:100vh;
+
+    display:flex;
+    align-items:center;
+    justify-content:center;
+
+    padding:22px;
+
+    color:var(--text);
+
+    font-family:
+        -apple-system,
+        BlinkMacSystemFont,
+        "SF Pro Display",
+        "Segoe UI",
+        sans-serif;
+
+    background:
+        radial-gradient(
+            circle at 8% 0%,
+            rgba(160,195,255,.40),
+            transparent 34%
+        ),
+        radial-gradient(
+            circle at 100% 15%,
+            rgba(255,210,227,.32),
+            transparent 32%
+        ),
+        radial-gradient(
+            circle at 50% 100%,
+            rgba(211,225,255,.35),
+            transparent 35%
+        ),
+        linear-gradient(
+            180deg,
+            #fcfdff,
+            #f3f7fd
+        );
+}
+
+.wrap {
+    width:100%;
+    max-width:460px;
+}
+
+.brand {
+    text-align:center;
+    margin-bottom:26px;
+}
+
+.logo {
+    width:60px;
+    height:60px;
+
+    margin:auto;
+
+    display:grid;
+    place-items:center;
+
+    border-radius:21px;
+
+    color:#1f2937;
+
+    font-size:22px;
+    font-weight:800;
+
+    background:
+        linear-gradient(
+            180deg,
+            #ffffff,
+            #edf4ff
+        );
+
+    border:
+        1px solid rgba(255,255,255,.95);
+
+    box-shadow:
+        0 15px 45px rgba(30,50,90,.12);
+}
+
+.name {
+    margin-top:14px;
+
+    color:#111827;
+
+    font-weight:800;
+
+    letter-spacing:4px;
+}
+
+.subtitle {
+    margin-top:7px;
+
+    color:var(--muted);
+
+    font-size:12px;
+}
+
+.panel {
+    overflow:hidden;
+
+    border-radius:28px;
+
+    border:
+        1px solid rgba(255,255,255,.92);
+
+    background:
+        rgba(255,255,255,.76);
+
+    backdrop-filter:
+        blur(20px)
+        saturate(145%);
+
+    box-shadow:
+        0 20px 65px rgba(25,40,70,.11);
+}
+
+.heading {
+    padding:25px 24px 17px;
+}
+
+.heading h2 {
+    margin:0;
+
+    color:#0f172a;
+
+    font-size:22px;
+    font-weight:720;
+
+    letter-spacing:-.5px;
+}
+
+.heading p {
+    margin:8px 0 0;
+
+    color:var(--muted);
+
+    font-size:13px;
+
+    line-height:1.55;
+}
+
+.network {
+    cursor:pointer;
+
+    width:100%;
+
+    display:grid;
+
+    grid-template-columns:
+        minmax(0,1fr)
+        auto;
+
+    gap:14px;
+
+    padding:17px 24px;
+
+    text-align:left;
+
+    color:#111827;
+
+    border:0;
+
+    border-top:
+        1px solid rgba(20,30,50,.05);
+
+    background:transparent;
+}
+
+.network:hover {
+    background:
+        rgba(255,255,255,.55);
+}
+
+.ssid {
+    font-size:14px;
+    font-weight:650;
+}
+
+.meta {
+    margin-top:4px;
+
+    color:#94a3b8;
+
+    font-size:11px;
+}
+
+.signal {
+    align-self:center;
+
+    color:#64748b;
+
+    font-size:12px;
+    font-weight:600;
+}
+
+.manual {
+    cursor:pointer;
+
+    padding:17px 24px;
+
+    border-top:
+        1px solid rgba(20,30,50,.05);
+
+    text-align:center;
+
+    color:#53627a;
+
+    font-size:12px;
+    font-weight:650;
+}
+
+.modal {
+    display:none;
+
+    position:fixed;
+    inset:0;
+
+    align-items:center;
+    justify-content:center;
+
+    padding:20px;
+
+    background:
+        rgba(238,244,253,.50);
+
+    backdrop-filter:
+        blur(11px);
+}
+
+.modal.show {
+    display:flex;
+}
+
+.dialog {
+    width:100%;
+    max-width:390px;
+
+    padding:25px;
+
+    border-radius:25px;
+
+    border:
+        1px solid rgba(255,255,255,.96);
+
+    background:
+        rgba(255,255,255,.94);
+
+    box-shadow:
+        0 30px 90px rgba(25,40,70,.16);
+}
+
+.dialog h3 {
+    margin:0;
+
+    color:#0f172a;
+
+    font-size:19px;
+}
+
+.dialog-sub {
+    margin-top:7px;
+
+    color:var(--muted);
+
+    font-size:12px;
+}
+
+label {
+    display:block;
+
+    margin-top:19px;
+    margin-bottom:8px;
+
+    color:#64748b;
+
+    font-size:11px;
+    font-weight:650;
+}
+
+input {
+    width:100%;
+
+    padding:14px 15px;
+
+    border-radius:14px;
+
+    border:
+        1px solid rgba(20,30,50,.10);
+
+    outline:none;
+
+    color:#111827;
+
+    background:#ffffff;
+
+    font-size:15px;
+}
+
+input:focus {
+    border-color:
+        rgba(124,156,255,.55);
+
+    box-shadow:
+        0 0 0 4px rgba(124,156,255,.12);
+}
+
+.actions {
+    display:grid;
+
+    grid-template-columns:
+        1fr 1.5fr;
+
+    gap:10px;
+
+    margin-top:23px;
+}
+
+button.action {
+    cursor:pointer;
+
+    padding:13px;
+
+    border-radius:14px;
+
+    font-weight:700;
+
+    border:
+        1px solid rgba(20,30,50,.08);
+}
+
+.cancel {
+    color:#64748b;
+    background:#ffffff;
+}
+
+.connect {
+    color:white;
+
+    border:0 !important;
+
+    background:
+        linear-gradient(
+            135deg,
+            #91acff,
+            #82c8ff
+        );
+
+    box-shadow:
+        0 10px 25px rgba(124,156,255,.25);
+}
+
+.connect:disabled {
+    opacity:.5;
+}
+
+#connecting {
+    display:none;
+
+    text-align:center;
+
+    padding:42px 20px 27px;
+}
+
+.spinner {
+    width:39px;
+    height:39px;
+
+    margin:auto;
+
+    border-radius:50%;
+
+    border:
+        3px solid rgba(124,156,255,.15);
+
+    border-top-color:
+        #7c9cff;
+
+    animation:
+        spin .8s linear infinite;
+}
+
+@keyframes spin {
+    to {
+        transform:rotate(360deg);
+    }
+}
+
+.connect-title {
+    margin-top:21px;
+
+    color:#0f172a;
+
+    font-size:20px;
+    font-weight:720;
+}
+
+.connect-text {
+    margin-top:9px;
+
+    color:var(--muted);
+
+    font-size:12px;
+
+    line-height:1.65;
+}
+
+</style>
+
+
+</head>
+
+<body>
+
+<div class="wrap">
+
+    <div class="brand">
+
+        <div class="logo">
+            N
+        </div>
+
+        <div class="name">
+            NYX
+        </div>
+
+        <div class="subtitle">
+            Friendly Wi-Fi Setup
+        </div>
+
+    </div>
+
+
+    <div id="networkPanel"
+         class="panel">
+
+        <div class="heading">
+
+            <h2>
+                Choose your Wi-Fi
+            </h2>
+
+            <p>
+                Select the network this device should use.
+            </p>
+
+        </div>
+
+
+        <div id="networks">
+
+            Loading nearby networks...
+
+        </div>
+
+
+        <div class="manual"
+             onclick="manualNetwork()">
+
+            Other network
+
+        </div>
+
+    </div>
+
+
+    <div id="connecting"
+         class="panel">
+
+        <div class="spinner"></div>
+
+        <div class="connect-title">
+            Connecting...
+        </div>
+
+        <div id="connectMessage"
+             class="connect-text">
+
+            NYX Setup will disconnect while
+            the Raspberry Pi joins the new Wi-Fi.
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<div id="modal"
+     class="modal">
+
+    <div class="dialog">
+
+        <h3 id="dialogSSID">
+            Wi-Fi
+        </h3>
+
+        <div class="dialog-sub">
+            Enter the network credentials.
+        </div>
+
+
+        <label id="ssidLabel"
+               style="display:none">
+
+            Network name
+
+        </label>
+
+        <input
+            id="ssidInput"
+            style="display:none"
+            placeholder="SSID">
+
+
+        <label>
+            Password
+        </label>
+
+        <input
+            id="passwordInput"
+            type="password"
+            placeholder="Wi-Fi password">
+
+
+        <div class="actions">
+
+            <button
+                class="action cancel"
+                onclick="closeModal()">
+
+                Cancel
+
+            </button>
+
+
+            <button
+                id="connectButton"
+                class="action connect"
+                onclick="connectWifi()">
+
+                Connect
+
+            </button>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<script>
+
+let selectedSSID = "";
+
+
+function esc(text) {
+
+    const e =
+        document.createElement("div");
+
+    e.textContent =
+        String(text ?? "");
+
+    return e.innerHTML;
+
+}
+
+
+async function loadNetworks() {
+
+    try {
+
+        const r =
+            await fetch("/api/wifi");
+
+        const data =
+            await r.json();
+
+
+        let html = "";
+
+
+        data.networks.forEach(
+            network => {
+
+                html += `
+
+                <button
+                    class="network"
+                    onclick='chooseNetwork(
+                        ${JSON.stringify(network.ssid)}
+                    )'>
+
+                    <div>
+
+                        <div class="ssid">
+
+                            ${esc(network.ssid)}
+
+                        </div>
+
+                        <div class="meta">
+
+                            ${esc(network.security)}
+
+                        </div>
+
+                    </div>
+
+                    <div class="signal">
+
+                        ${network.signal}%
+
+                    </div>
+
+                </button>
+
+                `;
+
+            }
+        );
+
+
+        document.getElementById(
+            "networks"
+        ).innerHTML =
+            html ||
+            '<div class="heading"><p>No saved scan results found.</p></div>';
+
+    }
+
+    catch(error) {
+
+        document.getElementById(
+            "networks"
+        ).innerHTML =
+            '<div class="heading"><p>Unable to load networks.</p></div>';
+
+    }
+
+}
+
+
+function chooseNetwork(ssid) {
+
+    selectedSSID =
+        ssid;
+
+    document.getElementById(
+        "dialogSSID"
+    ).textContent =
+        ssid;
+
+    document.getElementById(
+        "ssidInput"
+    ).style.display =
+        "none";
+
+    document.getElementById(
+        "ssidLabel"
+    ).style.display =
+        "none";
+
+    document.getElementById(
+        "passwordInput"
+    ).value =
+        "";
+
+    document.getElementById(
+        "modal"
+    ).classList.add(
+        "show"
+    );
+
+}
+
+
+function manualNetwork() {
+
+    selectedSSID = "";
+
+    document.getElementById(
+        "dialogSSID"
+    ).textContent =
+        "Other network";
+
+    document.getElementById(
+        "ssidLabel"
+    ).style.display =
+        "block";
+
+    document.getElementById(
+        "ssidInput"
+    ).style.display =
+        "block";
+
+    document.getElementById(
+        "modal"
+    ).classList.add(
+        "show"
+    );
+
+}
+
+
+function closeModal() {
+
+    document.getElementById(
+        "modal"
+    ).classList.remove(
+        "show"
+    );
+
+}
+
+
+async function connectWifi() {
+
+    const manual =
+        document.getElementById(
+            "ssidInput"
+        ).value.trim();
+
+    const ssid =
+        selectedSSID || manual;
+
+    const password =
+        document.getElementById(
+            "passwordInput"
+        ).value;
+
+    if (!ssid)
+        return;
+
+
+    const button =
+        document.getElementById(
+            "connectButton"
+        );
+
+    button.disabled = true;
+
+
+    try {
+
+        const r =
+            await fetch(
+                "/api/wifi/connect",
+                {
+                    method:"POST",
+
+                    headers:{
+                        "Content-Type":
+                            "application/json"
+                    },
+
+                    body:JSON.stringify({
+                        ssid:ssid,
+                        password:password
+                    })
+                }
+            );
+
+
+        if (!r.ok) {
+
+            const result =
+                await r.json();
+
+            alert(
+                result.detail ||
+                "Unable to start Wi-Fi connection."
+            );
+
+            button.disabled = false;
+
+            return;
+
+        }
+
+
+        closeModal();
+
+
+        document.getElementById(
+            "networkPanel"
+        ).style.display =
+            "none";
+
+
+        document.getElementById(
+            "connecting"
+        ).style.display =
+            "block";
+
+
+        document.getElementById(
+            "connectMessage"
+        ).innerHTML =
+            "Connecting to <b>" +
+            esc(ssid) +
+            "</b>.<br><br>" +
+            "The NYX-SETUP network will disappear.<br>" +
+            "Check the Raspberry Pi display for its new IP address.";
+
+    }
+
+    catch(error) {
+
+        closeModal();
+
+        document.getElementById(
+            "networkPanel"
+        ).style.display =
+            "none";
+
+        document.getElementById(
+            "connecting"
+        ).style.display =
+            "block";
+
+    }
+
+}
+
+
+loadNetworks();
+
+</script>
+
+</body>
+</html>
+"""
