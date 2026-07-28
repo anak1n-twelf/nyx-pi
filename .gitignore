@@ -35,3 +35,15 @@ Thumbs.db
 *.tmp
 *.swp
 *~
+
+# Development backups / old revisions
+*.backup
+*.backup-*
+*.broken
+*.broken-*
+*.bak
+*.bak-*
+*.old
+*.old-*
+*.orig
+*.save
