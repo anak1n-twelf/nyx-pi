@@ -1,0 +1,327 @@
+namespace nyxterm
+
+// One terminal per process. systemd accepts the connection on 127.0.0.1 and starts this program
+// with the socket as descriptor 0 (`Accept=yes`), so nothing runs while no terminal is open.
+
+const SOCKET: i32 = 0
+const PATH: str = "/ws/terminal"
+const MAX_HEAD: u64 = 8192
+const HEAD_NS: u64 = 5000000000
+const MAX_MESSAGE: u64 = 1048576
+/// Stop reading the shell while this much output waits for the browser, and the other way round.
+const HIGH_WATER: u64 = 262144
+const READ_BYTES: u64 = 16384
+const GATHER_BYTES: u64 = 65536
+const PING_NS: u64 = 30000000000
+const SILENT_NS: u64 = 100000000000
+const SESSION_NS: u64 = 60000000000
+
+@derive(std.Json)
+struct Session { authenticated: bool, configured: bool }
+
+/// One request head: its first line and its header lines.
+pub struct Head { pub line: str, pub fields: Vec<(str, str)> }
+
+pub fn parse_head(text: str) -> Head {
+    let lines = text.split("\r\n")
+    let fields: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let at = lines[i].find(":") ?? continue
+        fields.push((lines[i][0..at].clone(), lines[i][at + 1..lines[i].len()].trim()))
+    }
+    Head { line: lines[0].clone(), fields }
+}
+
+/// The value of header `name`, or `""` when it is missing or sent twice.
+pub fn Head.get(h: Head, name: str) -> str {
+    let value = ""
+    let seen = false
+    for (key, text) in h.fields {
+        if key.eq_ignore_ascii_case(name) {
+            if seen { return "" }
+            seen = true
+            value = text.clone()
+        }
+    }
+    value
+}
+
+/// The session token in a `Cookie` header, when it has the only shape the server issues.
+pub fn session_token(cookies: str) -> str {
+    for piece in cookies.split(";") {
+        let pair = piece.trim()
+        if pair.starts_with("nyx_session=") {
+            let token = pair[12..pair.len()].clone()
+            return if token.len() == 64 && std.enc.is_lower_hex(token) { token } else { "" }
+        }
+    }
+    ""
+}
+
+/// Whether the page that opened the socket came from this same address.
+pub fn same_origin(origin: str, host: str) -> bool {
+    let rest = if origin.starts_with("https://") { origin[8..origin.len()].clone() }
+        else if origin.starts_with("http://") { origin[7..origin.len()].clone() }
+        else { return false }
+    host.len() > 0 && rest.eq_ignore_ascii_case(host)
+}
+
+/// Whether the comma list `text` names `word`.
+fn lists(text: str, word: str) -> bool {
+    for piece in text.split(",") {
+        if piece.trim().eq_ignore_ascii_case(word) { return true }
+    }
+    false
+}
+
+/// The status that refuses this request, or `0` when it is a well-formed terminal request.
+pub fn refusal(h: Head) -> u16 {
+    if h.line != "GET $PATH HTTP/1.1" { return 404 }
+    if !same_origin(h.get("Origin"), h.get("Host")) { return 403 }
+    if session_token(h.get("Cookie")).len() == 0 { return 401 }
+    let upgrade = h.get("Upgrade").eq_ignore_ascii_case("websocket") && lists(h.get("Connection"), "upgrade")
+    if !upgrade || h.get("Sec-WebSocket-Version") != "13" || http.websocket_accept_key(h.get("Sec-WebSocket-Key")).len() == 0 { return 400 }
+    0
+}
+
+/// The size in a resize message, `.None` for anything else.
+pub fn parse_resize(text: [u8]) -> Option<pty.WinSize> {
+    try {
+        let root = std.json.Cursor.new(text)
+        if root.opt_str("type")? != .Some("resize") { return .None }
+        let cols = root.opt_u64("cols")? ?? return .None
+        let rows = root.opt_u64("rows")? ?? return .None
+        .Some(pty.WinSize.new(std.num.clamp(rows, 2, 500).to_u16(), std.num.clamp(cols, 2, 1000).to_u16()))
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Asks the web server whether the login behind `token` still counts. Any failure is a no.
+fn logged_in(token: str) -> bool needs { http.HostLookup, std.sys.Env, std.sys.Host } {
+    let url = std.sys.Env.var("NYX_SESSION_URL") ?? "http://127.0.0.1:8090/api/session"
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.ClientFetch(config) } {
+        try {
+            let request = http.ClientRequest.get(url).with_header("Cookie", "nyx_session=$token")?
+                .with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 3000, total_ms: 4000, idle_ms: 3000 })
+            let answer = http.Client.execute(request)?
+            answer.status == 200 && answer.json<Session>()?.authenticated
+        } catch { _ => false }
+    }
+}
+
+/// Reads once from the browser. `false` when it is gone.
+fn receive(mut into: std.bytes.Bytes, mut scratch: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    try {
+        let n = std.os.Libc.read(SOCKET, mut scratch.slice_mut(0, READ_BYTES))?
+        if n <= 0 { return false }
+        into.push_bytes(scratch.view_range(0, n.to_u64()))
+        true
+    } catch {
+        std.os.Errno { code } => code == std.os.EAGAIN || code == std.os.EINTR
+    }
+}
+
+/// Sends what the browser takes right now from `out`. `false` when it is gone.
+fn flush(mut out: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    let sent: u64 = 0
+    let alive = true
+    while sent < out.len() {
+        let n: i64 = try { std.os.Libc.write(SOCKET, out.view_range(sent, out.len()))? } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                alive = code == std.os.EAGAIN
+                break
+            }
+        }
+        sent += n.to_u64()
+    }
+    drop_front(mut out, sent)
+    alive
+}
+
+fn drop_front(mut b: std.bytes.Bytes, n: u64) {
+    if n == 0 { return }
+    let left = b.len() - n
+    b.copy_within(0, n, left)
+    b.truncate(left)
+}
+
+/// Waits for the browser or the shell. Answers what is ready on each.
+fn wait(socket_events: i16, shell: i32, shell_events: i16, ms: i32) -> (i16, i16) needs { std.os.Libc } {
+    let fds = std.os.poll_batch(SOCKET, socket_events)
+    fds.items[1] = std.os.PollFd { fd: shell, events: shell_events, revents: 0 }
+    let _ = try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(2), ms)
+    (fds.items[0].revents, fds.items[1].revents)
+}
+
+/// The request head as text, read within five seconds. `""` when it never came whole.
+fn read_head(mut rx: std.bytes.Bytes, mut scratch: std.bytes.Bytes) -> str needs { std.os.Libc, std.sys.Clock } {
+    let until = std.sys.Clock.now() + HEAD_NS
+    while std.sys.Clock.now() < until && rx.len() < MAX_HEAD {
+        let (ready, _) = wait(std.os.POLLIN, -1, 0, 1000)
+        if ready == 0 { continue }
+        if !receive(mut rx, mut scratch) { return "" }
+        let end = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+        if end < rx.len() {
+            let text = rx.to_str_range(0, end) ?? ""
+            drop_front(mut rx, end + 4)
+            return text
+        }
+    }
+    ""
+}
+
+fn refuse(status: u16) needs { std.os.Libc } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    let _ = flush(mut out)
+}
+
+fn shell_options() -> pty.SpawnOptions needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let vars: Vec<(str, str)> = [("HOME", home.clone()), ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("SHELL", "/bin/bash")]
+    for name in ["USER", "LOGNAME", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        if std.sys.Env.var(name) is .Some(value) { vars.push((name.clone(), value)) }
+    }
+    vars.push(("LANG", std.sys.Env.var("LANG") ?? "C.UTF-8"))
+    pty.SpawnOptions { cwd: home, env: pty.EnvPolicy.Clear(vars) }
+}
+
+/// What the browser's messages asked for.
+enum Asked { Go, Stop }
+
+/// Takes every whole frame out of `rx`: keys go to `keys`, a resize to the shell, answers to `out`.
+fn take_frames(mut rx: std.bytes.Bytes, mut keys: std.bytes.Bytes, mut out: std.bytes.Bytes, shell: pty.Pty) -> Asked needs { pty.PtySys } {
+    let at: u64 = 0
+    let asked = Asked.Go
+    loop {
+        match http.ws_decode_frame(rx.view_range(at, rx.len()), MAX_MESSAGE) {
+            .Incomplete => break
+            .TooLarge { .. } | .Malformed => {
+                asked = .Stop
+                break
+            }
+            .Frame { frame, consumed } => {
+                at += consumed
+                if !frame.masked || frame.opcode == http.WS_OPCODE_CLOSE {
+                    asked = .Stop
+                    break
+                }
+                let data = frame.payload.view_of()
+                if frame.opcode == http.WS_OPCODE_BINARY || frame.opcode == http.WS_OPCODE_CONTINUATION {
+                    keys.push_bytes(data)
+                } else if frame.opcode == http.WS_OPCODE_PING {
+                    http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_PONG, data, .None)
+                } else if frame.opcode == http.WS_OPCODE_TEXT {
+                    if parse_resize(data) is .Some(size) { let _ = try shell.resize(size) }
+                }
+            }
+        }
+    }
+    drop_front(mut rx, at)
+    asked
+}
+
+/// Moves bytes both ways until the shell ends, the browser leaves or the login stops counting.
+/// Answers `true` when the shell ended by itself.
+fn relay(mut shell: pty.Pty, token: str, mut rx: std.bytes.Bytes, mut out: std.bytes.Bytes, mut scratch: std.bytes.Bytes) -> bool
+    needs { pty.PtySys, http.HostLookup, std.os.Libc, std.sys.Env, std.sys.Host }
+{
+    let fd = shell.wait_handle().as_raw_fd() ?? return false
+    // Reads and writes on the shell never wait, so neither side can stall the other.
+    if (try std.os.fcntl_nonblocking(fd, true)) is .Err(_) { return false }
+    let keys = std.bytes.Bytes.new()
+    let heard = std.sys.Clock.now()
+    let pinged = heard
+    let checked = heard
+    let more = rx.len() > 0
+    loop {
+        if more && take_frames(mut rx, mut keys, mut out, shell) is .Stop { return false }
+        more = false
+        if keys.len() > 0 {
+            let n: u64 = try { shell.write_some(keys.view_range(0, std.num.min(keys.len(), 4096)))? } catch { std.sys.IoError { .. } => 0 }
+            drop_front(mut keys, n)
+        }
+        if !flush(mut out) { return false }
+
+        let from_browser: i16 = if keys.len() < HIGH_WATER { std.os.POLLIN } else { 0 }
+        let to_browser: i16 = if out.len() > 0 { std.os.POLLOUT } else { 0 }
+        let from_shell: i16 = if out.len() < HIGH_WATER { std.os.POLLIN } else { 0 }
+        let to_shell: i16 = if keys.len() > 0 { std.os.POLLOUT } else { 0 }
+        let (browser, program) = wait(from_browser | to_browser, fd, from_shell | to_shell, 5000)
+
+        let now = std.sys.Clock.now()
+        if (browser & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0 {
+            if !receive(mut rx, mut scratch) { return false }
+            heard = now
+            more = true
+        }
+        if (program & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0 && out.len() < HIGH_WATER {
+            scratch.clear()
+            // Gather a few reads so a flood of output becomes fewer, larger frames.
+            while scratch.len() < GATHER_BYTES {
+                let n: u64 = try { shell.read_some(mut scratch)? } catch { std.sys.IoError { .. } => 0 }
+                if n == 0 { break }
+            }
+            let n = scratch.len()
+            if n > 0 { http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_BINARY, scratch.view_of(), .None) }
+            scratch.resize(READ_BYTES, 0)
+            if n == 0 && shell.is_eof() { return true }
+        }
+        if now - heard > SILENT_NS { return false }
+        if now - pinged > PING_NS {
+            pinged = now
+            http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_PING, b"", .None)
+        }
+        if now - checked > SESSION_NS {
+            checked = now
+            if !logged_in(token) { return false }
+        }
+    }
+}
+
+/// Tells the browser how the shell ended and waits up to two seconds for it to take the news.
+fn say_goodbye(ended: bool, code: Option<u32>, mut out: std.bytes.Bytes) needs { std.os.Libc, std.sys.Clock } {
+    if ended {
+        let shown = if code is .Some(n) { "$n" } else { "null" }
+        http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_TEXT, "{\"type\":\"exit\",\"code\":$shown}", .None)
+    }
+    http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_CLOSE, b"\x03\xe8", .None)
+    let until = std.sys.Clock.now() + 2000000000
+    while flush(mut out) && out.len() > 0 && std.sys.Clock.now() < until {
+        let _ = wait(std.os.POLLOUT, -1, 0, 200)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.LiteralLookup } {
+        if (try std.os.fcntl_nonblocking(SOCKET, true)) is .Err(_) { return 1 }
+        let rx = std.bytes.Bytes.new()
+        let out = std.bytes.Bytes.new()
+        let scratch = std.bytes.Bytes.zeroed(READ_BYTES)
+        let head = parse_head(read_head(mut rx, mut scratch))
+        let status = refusal(head)
+        if status != 0 {
+            refuse(status)
+            return 0
+        }
+        let token = session_token(head.get("Cookie"))
+        if !logged_in(token) {
+            refuse(401)
+            return 0
+        }
+        let shell: pty.Pty = try { pty.Pty.spawn("/bin/bash", ["-l"], shell_options())? } catch {
+            std.sys.IoError { .. } => {
+                refuse(500)
+                return 1
+            }
+        }
+        out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(head.get("Sec-WebSocket-Key"))}\r\n\r\n")
+        let ended = relay(mut shell, token, mut rx, mut out, mut scratch)
+        let last = if ended { shell.close() } else { shell.kill_and_close() }
+        say_goodbye(ended, last.code(), mut out)
+        0
+    }
+}

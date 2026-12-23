@@ -1,73 +1,164 @@
 namespace nyx
 
-const PORT: u16 = 8090
-const MAX_ASSET_BYTES: u64 = 4194304
+const MAX_BODY: u64 = 8192
+const WORKERS: u64 = 3
+const MAX_WAITING: u64 = 32
 
-const STATUS: u32 = 100
-const OVERVIEW: u32 = 101
-const NETWORK: u32 = 102
-
-/// One file the server may send. Only the files listed in [[assets]] are reachable, so a request
-/// path never becomes a file path.
-struct Asset { url: str, file: str, kind: str }
-
-fn asset(url: str, file: str, kind: str) -> Asset {
-    Asset { url: url.clone(), file: file.clone(), kind: kind.clone() }
-}
-
-fn assets() -> Vec<Asset> {
-    let html = "text/html; charset=utf-8"
-    let css = "text/css; charset=utf-8"
-    let js = "text/javascript; charset=utf-8"
-    [
-        asset("/", "templates/index.html", html),
-        asset("/setup", "templates/setup.html", html),
-        asset("/static/css/fonts.css", "static/css/fonts.css", css),
-        asset("/static/css/dashboard.css", "static/css/dashboard.css", css),
-        asset("/static/css/setup.css", "static/css/setup.css", css),
-        asset("/static/css/terminal.css", "static/css/terminal.css", css),
-        asset("/static/js/bluetooth.js", "static/js/bluetooth.js", js),
-        asset("/static/js/dashboard.js", "static/js/dashboard.js", js),
-        asset("/static/js/display.js", "static/js/display.js", js),
-        asset("/static/js/setup.js", "static/js/setup.js", js),
-        asset("/static/js/terminal.js", "static/js/terminal.js", js),
-        asset("/static/vendor/xterm/xterm.css", "static/vendor/xterm/xterm.css", css),
-        asset("/static/vendor/xterm/xterm.js", "static/vendor/xterm/xterm.js", js),
-        asset("/static/vendor/xterm/xterm-addon-fit.js", "static/vendor/xterm/xterm-addon-fit.js", js),
-        asset("/static/fonts/OpenMono-Regular.woff2", "static/fonts/OpenMono-Regular.woff2", "font/woff2"),
-        asset("/static/fonts/OpenMono-Bold.woff2", "static/fonts/OpenMono-Bold.woff2", "font/woff2"),
-        asset("/static/fonts/OpenMono-Italic.woff2", "static/fonts/OpenMono-Italic.woff2", "font/woff2"),
-    ]
-}
+const SESSION: u32 = 100
+const LOGIN: u32 = 101
+const LOGOUT: u32 = 102
+const STATUS: u32 = 103
+const OVERVIEW: u32 = 104
+const NETWORK: u32 = 105
+const WIFI_SCAN: u32 = 106
+const WIFI_CONNECT: u32 = 107
+const BT_STATUS: u32 = 108
+const BT_SCAN: u32 = 109
+const BT_PAIR: u32 = 110
+const BT_CONNECT: u32 = 111
+const BT_DISCONNECT: u32 = 112
+const BT_FORGET: u32 = 113
+const USB: u32 = 114
 
 /// The last CPU sample and the percentage it gave, so a request never sleeps to measure.
 struct CpuMeter { last: CpuTimes, percent: f64 }
 
-fn web_root() -> str needs { std.sys.Env } { std.os.args().get_cloned(0) ?? "." }
+@derive(std.Json)
+struct Done { ok: bool }
 
-layer Web: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let root: str = web_root()
-    let files: Vec<Asset> = assets()
-    let meter: std.sync.Shared<std.sync.Mutex<CpuMeter>> = std.sync.Shared.new_mutex(CpuMeter { last: CpuTimes { total: 0, idle: 0 }, percent: 0.0 })
+@derive(std.Json)
+struct SessionInfo { authenticated: bool, configured: bool }
 
+@derive(std.Json)
+struct LoginBody { password: str }
+
+@derive(std.Json)
+struct WifiBody { ssid: str, password: str }
+
+@derive(std.Json)
+struct MacBody { mac: str }
+
+/// Every route runs on a worker, because most of them start programs and some take seconds.
+layer Routes(files: Vec<Asset>): http.Exchange {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        for i in 0..files.len() { b.add(.Get, files[i].url, i.to_u32())? }
-        b.add(.Get, "/api/status", STATUS)?
-        b.add(.Get, "/api/overview", OVERVIEW)?
-        b.add(.Get, "/api/network/status", NETWORK)?
+        for i in 0..files.len() {
+            b.add_with_plan(.Get, files[i].url, STATIC_ROUTE_BASE + i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(0) })?
+        }
+        for (path, id) in [
+            ("/api/session", SESSION), ("/api/status", STATUS), ("/api/overview", OVERVIEW),
+            ("/api/network/status", NETWORK), ("/api/bluetooth/status", BT_STATUS), ("/api/usb", USB),
+        ] {
+            b.add_with_plan(.Get, path, id, http.BodyPlan.Worker { max_bytes: .Some(0) })?
+        }
+        for (path, id) in [
+            ("/api/login", LOGIN), ("/api/logout", LOGOUT),
+            ("/api/network/scan", WIFI_SCAN), ("/api/network/connect", WIFI_CONNECT),
+            ("/api/bluetooth/scan", BT_SCAN), ("/api/bluetooth/pair", BT_PAIR),
+            ("/api/bluetooth/connect", BT_CONNECT), ("/api/bluetooth/disconnect", BT_DISCONNECT),
+            ("/api/bluetooth/forget", BT_FORGET),
+        ] {
+            b.add_with_plan(.Post, path, id, http.BodyPlan.Worker { max_bytes: .Some(MAX_BODY) })?
+        }
     }
 
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        let answer = match req.route_id {
-            STATUS => http.Response.json(200, status(sample_cpu(meter)))
-            OVERVIEW => http.Response.json(200, overview(sample_cpu(meter)))
-            NETWORK => http.Response.json(200, network())
-            id => send(root, files[id.to_u64()])
-        }
-        answer.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(api_headers(http.Response.status(if meta.match_status == 0 { 404 } else { meta.match_status })))
     }
 }
+
+layer Work(files: Vec<Asset>): http.WorkerHandler needs { Auth, Programs, std.sys.Fs, std.sys.Process } {
+    let meter: std.sync.Shared<std.sync.Mutex<CpuMeter>> = std.sync.Shared.new_mutex(CpuMeter { last: CpuTimes { total: 0, idle: 0 }, percent: 0.0 })
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let id = meta.route_id
+        if id >= STATIC_ROUTE_BASE {
+            return http.Outcome.Reply(serve_asset(files[(id - STATIC_ROUTE_BASE).to_u64()], req))
+        }
+        if post_guard(req) is .Some(refusal) { return http.Outcome.Reply(api_headers(refusal)) }
+        let answer = if id == SESSION {
+            http.Response.json(200, SessionInfo { authenticated: authenticated(req), configured: Auth.configured() })
+        } else if id == LOGIN {
+            login(req)
+        } else if !authenticated(req) {
+            error_json(401, "login required")
+        } else if id == STATUS {
+            http.Response.json(200, status(sample_cpu(meter)))
+        } else if id == OVERVIEW {
+            http.Response.json(200, overview(sample_cpu(meter)))
+        } else {
+            act(id, req)
+        }
+        http.Outcome.Reply(api_headers(answer))
+    }
+}
+
+/// The routes behind the login that need no state of their own.
+fn act(id: u32, req: http.Request) -> http.Response needs { Auth, Programs, std.sys.Fs, std.sys.Process } {
+    match id {
+        LOGOUT => {
+            if session_cookie(req) is .Some(token) { Auth.logout(token) }
+            http.Response.json(200, Done { ok: true }).with_header("Set-Cookie", clear_session_cookie_header(is_secure_request(req)))
+        }
+        NETWORK => http.Response.json(200, network())
+        WIFI_SCAN => match wifi_scan() {
+            .Ok(list) => http.Response.json(200, list)
+            .Err(message) => error_json(502, message)
+        }
+        WIFI_CONNECT => match body_of<WifiBody>(req) {
+            .Some(body) => done(wifi_connect(body.ssid, body.password))
+            .None => error_json(400, "Send a network name and a password.")
+        }
+        BT_STATUS => http.Response.json(200, bluetooth())
+        BT_SCAN => {
+            bluetooth_scan()
+            http.Response.json(200, bluetooth())
+        }
+        BT_PAIR => bluetooth_action(req, "pair")
+        BT_CONNECT => bluetooth_action(req, "connect")
+        BT_DISCONNECT => bluetooth_action(req, "disconnect")
+        BT_FORGET => bluetooth_action(req, "remove")
+        USB => http.Response.json(200, usb())
+        _ => http.Response.status(404)
+    }
+}
+
+fn bluetooth_action(req: http.Request, action: str) -> http.Response needs { Programs } {
+    match body_of<MacBody>(req) {
+        .Some(body) => if is_mac(body.mac) {
+            done(bluetooth_run(action, body.mac))
+        } else {
+            error_json(400, "That isn't a Bluetooth address.")
+        }
+        .None => error_json(400, "Send a Bluetooth address.")
+    }
+}
+
+fn body_of<T: std.Json>(req: http.Request) -> Option<T> {
+    try { .Some(std.json.decode_bytes<T>(req.body_bytes())?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// `200 {"ok":true}`, or `502` with what went wrong.
+fn done(result: Result<(), str>) -> http.Response {
+    match result {
+        .Ok(_) => http.Response.json(200, Done { ok: true })
+        .Err(message) => error_json(502, message)
+    }
+}
+
+fn login(req: http.Request) -> http.Response needs { Auth } {
+    let .Some(body) = body_of<LoginBody>(req) else { return error_json(400, "Send a password.") }
+    if body.password.len() > MAX_PASSWORD_BYTES { return error_json(401, "Wrong password.") }
+    match Auth.login(body.password) {
+        .Success { token } => http.Response.json(200, Done { ok: true })
+            .with_header("Set-Cookie", session_cookie_header(token, is_secure_request(req)))
+        .Wrong => error_json(401, "Wrong password.")
+        .RateLimited { retry_after_secs } => error_json(429, "Too many tries. Wait $retry_after_secs seconds.")
+            .with_header("Retry-After", "$retry_after_secs")
+        .NotConfigured => error_json(401, "No password is set yet.")
+    }
+}
+
+fn api_headers(move r: http.Response) -> http.Response { with_security_headers(move r, CSP_API) }
 
 fn sample_cpu(meter: std.sync.Shared<std.sync.Mutex<CpuMeter>>) -> f64 needs { std.sys.Fs } {
     let now = read_cpu()
@@ -80,20 +171,88 @@ fn sample_cpu(meter: std.sync.Shared<std.sync.Mutex<CpuMeter>>) -> f64 needs { s
     })
 }
 
-fn send(root: str, file: Asset) -> http.Response needs { std.sys.Fs } {
-    try {
-        let body = std.sys.Fs.read_regular_bounded("$root/${file.file}", MAX_ASSET_BYTES)?
-        http.Response.bytes(200, std.bytes.Bytes.into_vec(move body)).with_content_type(file.kind)
-    } catch {
-        std.sys.IoError { .. } => http.Response.status(500)
+fn serve(port: u16, files: Vec<Asset>) needs { Auth, Programs, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
+    let pool = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: MAX_WAITING },
+        workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
+    })?
+    defer pool.release()
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: http.LOOPBACK, port, max_conns: 64 })?
+    defer handle.release()
+    std.sys.Stdio.eprintln("nyx: http://127.0.0.1:$port/")
+    let ended: Option<str> = provide { http.SseHub.None, Work(files) } {
+        scope {
+            let workers = fork { pool.run() }
+            defer pool.close()
+            let ended: Option<str> = provide { http.WorkerLane.FromPool(pool) } {
+                provide { Routes(files), http.Ticker.None, http.PipeLane.None } {
+                    try {
+                        server.run()?
+                        .None
+                    } catch {
+                        std.sys.IoError { kind, .. } => .Some("$kind")
+                        _ => .Some("two files share one address")
+                    }
+                }
+            }
+            pool.close()
+            workers.join_ok()
+            ended
+        }
     }
+    if ended is .Some(why) { std.sys.Stdio.eprintln("nyx: stopped: $why") }
 }
 
-/// `nyx-server [WEB_ROOT]`: the folder that holds `templates/` and `static/`, `.` by default.
-/// Listens on 127.0.0.1 only.
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, Web } {
-        std.sys.Stdio.eprintln("nyx: http://127.0.0.1:$PORT/")
-        http.serve(PORT)?
+fn stopped(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("nyx: stopped: $why")
+    1
+}
+
+/// Asks for a password on the terminal without showing it. `""` when it can't.
+fn ask_password() -> str needs { std.sys.Process } {
+    let script = "exec </dev/tty 2>/dev/tty; trap 'stty echo' EXIT; stty -echo; printf 'New password (10 characters or more): ' >&2; IFS= read -r a; printf '\\nAgain: ' >&2; IFS= read -r b; printf '\\n' >&2; [ \"$$a\" = \"$$b\" ] && printf '%s\\n' \"$$a\""
+    let command = std.sys.argv_command(["sh", "-c", script])
+    command.stdout = .Capture
+    command.stderr = .Inherit
+    let text = try { std.sys.Process.run_status(command)?.stdout } catch { std.sys.IoError { .. } => "" }
+    if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text }
+}
+
+/// `nyx-server [WEB_ROOT]` serves the folder that holds `templates/`, `static/` and `web/dist/`
+/// (`.` by default) on 127.0.0.1, port 8090 or `$NYX_PORT`.
+/// `nyx-server --set-password` asks for the login password and stores its hash.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let first = args.get_cloned(0) ?? "."
+        let password_file = password_path()
+        if first == "--set-password" {
+            let password = ask_password()
+            if password.len() == 0 {
+                std.sys.Stdio.eprintln("nyx: the two passwords were empty or different, nothing changed")
+                return 1
+            }
+            return match set_password_file(password_file, password) {
+                .Ok(_) => {
+                    std.sys.Stdio.eprintln("nyx: password saved")
+                    0
+                }
+                .Err(message) => {
+                    std.sys.Stdio.eprintln("nyx: $message")
+                    1
+                }
+            }
+        }
+        let port = (std.num.parse_u64(std.sys.Env.var("NYX_PORT") ?? "") ?? 8090).to_u16()
+        let files = build_assets(first)
+        provide { AuthLive(password_file), ProgramsLive(program_env()) } {
+            try {
+                serve(port, files)?
+                0
+            } catch {
+                std.sys.IoError { kind, .. } => stopped("$kind")
+                http.WorkerLimitExceeded { .. } => stopped("not enough threads")
+            }
+        }
     }
 }

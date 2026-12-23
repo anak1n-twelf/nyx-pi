@@ -1,0 +1,253 @@
+namespace nyx
+
+const SCAN_SECONDS: u64 = 8
+const PAIR_SECONDS: u64 = 30
+const PHYSICAL_USB_PORTS: u64 = 4
+
+@derive(std.Json)
+pub struct WifiNetwork { pub ssid: str, pub signal: u64, pub security: str, pub active: bool, pub saved: bool }
+
+@derive(std.Json)
+pub struct WifiList { pub networks: Vec<WifiNetwork> }
+
+@derive(std.Json)
+pub struct BtDevice { pub mac: str, pub name: str, pub paired: bool, pub trusted: bool, pub connected: bool }
+
+@derive(std.Json)
+pub struct BtStatus { pub powered: bool, pub pairable: bool, pub discoverable: bool, pub devices: Vec<BtDevice> }
+
+@derive(std.Json)
+pub struct UsbDevice {
+    pub port: str, pub name: str, pub id: str, pub speed_mbps: u64, pub power_ma: u64,
+    pub hub: bool, pub internal: bool,
+}
+
+@derive(std.Json)
+pub struct UsbList { pub devices: Vec<UsbDevice>, pub free_ports: u64 }
+
+/// What `nyx-network-live` answers. It is the only program here that can change the network, and
+/// it refuses to turn the radio off.
+@derive(std.Json)
+struct HelperNetwork { ssid: str, signal_percent: u64, security: str, connected: bool }
+@derive(std.Json)
+struct HelperScan { networks: Vec<HelperNetwork> }
+@derive(std.Json)
+struct HelperConnect { action: str, ssid: str, password: str }
+@derive(std.Json)
+struct HelperAnswer { ok: bool }
+
+pub struct Ran { ok: bool, out: str, err: str }
+
+/// Runs the system's own tools with a small, fixed environment.
+pub shareable service Programs {
+    fn run_for(argv: Vec<str>, seconds: u64, extra: Vec<str>) -> Ran;
+}
+
+pub layer ProgramsLive(env: Vec<str>): Programs needs { std.sys.Process } {
+    fn run_for(argv: Vec<str>, seconds: u64, extra: Vec<str>) -> Ran {
+        let command = std.sys.argv_command(argv)
+        command.stdout = .Capture
+        command.timeout_ns = seconds * 1000000000
+        let all = env.clone()
+        for item in extra { all.push(item.clone()) }
+        command.env = .Some(all)
+        try {
+            let done = std.sys.Process.run_status(command)?
+            Ran { ok: done.status == std.sys.Exit.Code(0), out: done.stdout, err: done.stderr }
+        } catch {
+            std.sys.IoError { .. } => Ran { ok: false, out: "", err: "" }
+        }
+    }
+}
+
+pub fn program_env() -> Vec<str> needs { std.sys.Env } {
+    let env = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8"]
+    for name in ["HOME", "XDG_RUNTIME_DIR", "DBUS_SYSTEM_BUS_ADDRESS"] {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    env
+}
+
+/// Sends one JSON request to the root helper. The request travels in the environment and a pipe,
+/// so a Wi-Fi password never shows in this program's command lines.
+fn helper(request: str, seconds: u64) -> Ran needs { Programs } {
+    Programs.run_for(
+        ["sh", "-c", "printf %s \"$$NYX_REQUEST\" | env -u NYX_REQUEST sudo -n /usr/local/sbin/nyx-network-live"],
+        seconds, ["NYX_REQUEST=$request"],
+    )
+}
+
+pub fn wifi_scan() -> Result<WifiList, str> needs { Programs } {
+    let saved: Vec<str> = []
+    for line in Programs.run_for(["nmcli", "-t", "--escape", "no", "-f", "TYPE,NAME", "connection", "show"], 6, []).out.lines() {
+        if after(line, "802-11-wireless:") is .Some(name) { saved.push(name) }
+    }
+    let scan = helper("{\"action\":\"scan\"}", 30)
+    let found: Option<HelperScan> = if scan.ok {
+        try { .Some(std.json.decode<HelperScan>(scan.out)?) } catch { std.json.Bad { .. } => .None }
+    } else { .None }
+    let networks: Vec<WifiNetwork> = []
+    if found is .Some(list) {
+        for item in list.networks {
+            add_network(mut networks, move WifiNetwork {
+                ssid: item.ssid.clone(), signal: item.signal_percent, security: item.security.clone(),
+                active: item.connected, saved: saved.contains(item.ssid),
+            })
+        }
+    } else {
+        // Without the helper, the last list NetworkManager kept is better than nothing.
+        let listed = Programs.run_for(["nmcli", "-t", "--escape", "no", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "ifname", "wlan0", "--rescan", "no"], 10, [])
+        if !listed.ok { return .Err("The Wi-Fi scan failed.") }
+        for line in listed.out.lines() {
+            if parse_wifi_line(line) is .Some(item) {
+                item.saved = saved.contains(item.ssid)
+                add_network(mut networks, move item)
+            }
+        }
+    }
+    networks.sort_by(|a: WifiNetwork, b: WifiNetwork| -> std.Ordering { b.signal.cmp(a.signal) })
+    .Ok(WifiList { networks })
+}
+
+/// `*:91:WPA2:My network`, with the name last because it may hold colons.
+pub fn parse_wifi_line(line: str) -> Option<WifiNetwork> {
+    let parts = line.split(":")
+    if parts.len() < 4 { return .None }
+    let head = parts[0].len() + parts[1].len() + parts[2].len() + 3
+    let ssid = line[head..line.len()].clone()
+    if ssid.trim().len() == 0 { return .None }
+    .Some(WifiNetwork {
+        ssid, signal: std.num.parse_u64(parts[1]) ?? 0,
+        security: or_else(parts[2], "Open"), active: parts[0] == "*", saved: false,
+    })
+}
+
+/// Keeps one entry per name, the strongest, and remembers if any of them is the one in use.
+pub fn add_network(mut networks: Vec<WifiNetwork>, move item: WifiNetwork) {
+    for i in 0..networks.len() {
+        if networks[i].ssid == item.ssid {
+            let active = networks[i].active || item.active
+            if item.signal > networks[i].signal { networks[i] = move item }
+            networks[i].active = active
+            return
+        }
+    }
+    networks.push(move item)
+}
+
+/// Why a name or password can't be right, before anything touches the network.
+pub fn wifi_problem(ssid: str, password: str) -> Option<str> {
+    if ssid.trim().len() == 0 || ssid.len() > 32 || ssid.starts_with("-") || has_control(ssid) {
+        return .Some("That network name isn't valid.")
+    }
+    if password.len() > 0 && (password.len() < 8 || password.len() > 64) || has_control(password) {
+        return .Some("A Wi-Fi password has 8 to 63 characters.")
+    }
+    .None
+}
+
+fn has_control(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) < 32 || text.byte(i) == 127 { return true }
+    }
+    false
+}
+
+pub fn wifi_connect(ssid: str, password: str) -> Result<(), str> needs { Programs } {
+    if wifi_problem(ssid, password) is .Some(problem) { return .Err(problem) }
+    let request = std.json.encode(HelperConnect { action: "connect", ssid: ssid.clone(), password: password.clone() })
+    if helper(request, 45).ok { return .Ok(()) }
+    .Err("Couldn't connect. Check the password and try again.")
+}
+
+pub fn is_mac(text: str) -> bool {
+    if text.len() != 17 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if i % 3 == 2 {
+            if b != ':' { return false }
+        } else if std.enc.hex_nibble(b) is .None { return false }
+    }
+    true
+}
+
+pub fn bluetooth() -> BtStatus needs { Programs } {
+    let show = Programs.run_for(["bluetoothctl", "show"], 6, []).out
+    let devices: Vec<BtDevice> = []
+    for line in Programs.run_for(["bluetoothctl", "devices"], 6, []).out.lines() {
+        if after(line, "Device ") is .Some(rest) {
+            if rest.len() < 17 || devices.len() >= 40 { continue }
+            let mac = rest[0..17].clone()
+            if !is_mac(mac) { continue }
+            let info = Programs.run_for(["bluetoothctl", "info", mac.clone()], 6, []).out
+            let paired = info.contains("Paired: yes")
+            // Beacons without a name are noise, unless they are paired.
+            if !paired && field(info, "Name:").len() == 0 { continue }
+            devices.push(BtDevice {
+                name: or_else(field(info, "Alias:"), mac), mac, paired,
+                trusted: info.contains("Trusted: yes"), connected: info.contains("Connected: yes"),
+            })
+        }
+    }
+    BtStatus {
+        powered: show.contains("Powered: yes"), pairable: show.contains("Pairable: yes"),
+        discoverable: show.contains("Discoverable: yes"), devices,
+    }
+}
+
+pub fn bluetooth_scan() needs { Programs } {
+    let _ = Programs.run_for(["bluetoothctl", "--timeout", "$SCAN_SECONDS", "scan", "on"], SCAN_SECONDS + 5, [])
+}
+
+/// Runs one action on a device whose address [[is_mac]] accepted. BlueZ forgets a device soon after
+/// discovery stops, so pairing keeps a discovery running beside it.
+pub fn bluetooth_run(action: str, mac: str) -> Result<(), str> needs { Programs } {
+    let ran = if action == "pair" {
+        Programs.run_for(["sh", "-c",
+            "bluetoothctl --timeout 35 scan on >/dev/null 2>&1 & s=$$!; trap 'kill $$s 2>/dev/null' EXIT; sleep 3; bluetoothctl --agent NoInputNoOutput --timeout $PAIR_SECONDS pair \"$$1\" && bluetoothctl trust \"$$1\" && { bluetoothctl --timeout 10 connect \"$$1\" || true; }",
+            "nyx", mac.clone()], 55, [])
+    } else {
+        Programs.run_for(["bluetoothctl", "--timeout", "15", action.clone(), mac.clone()], 20, [])
+    }
+    let info = Programs.run_for(["bluetoothctl", "info", mac.clone()], 6, []).out
+    let worked = match action {
+        "pair" => info.contains("Paired: yes")
+        "connect" => info.contains("Connected: yes")
+        "disconnect" => !info.contains("Connected: yes")
+        _ => ran.ok || !info.contains("Paired: yes")
+    }
+    if worked { return .Ok(()) }
+    .Err(match action {
+        "pair" => "Couldn't pair. Put the device in pairing mode and try again."
+        "connect" => "Couldn't connect. Check that the device is on and near."
+        "disconnect" => "Couldn't disconnect."
+        _ => "Couldn't forget that device."
+    })
+}
+
+pub fn usb() -> UsbList needs { std.sys.Fs } {
+    let devices: Vec<UsbDevice> = []
+    let used: u64 = 0
+    for entry in std.sys.Fs.list("/sys/bus/usb/devices") ?? [] {
+        let base = "/sys/bus/usb/devices/${entry.name}"
+        let vendor = slurp("$base/idVendor")
+        if vendor.len() == 0 || entry.name.starts_with("usb") { continue }
+        let id = "$vendor:${slurp("$base/idProduct")}"
+        let hub = slurp("$base/bDeviceClass") == "09"
+        // The Pi 4 wires its USB 2 ports through a hub on the board.
+        let internal = entry.name == "1-1" && id == "2109:3431"
+        let name = "${slurp("$base/manufacturer")} ${slurp("$base/product")}".trim()
+        let steps = entry.name.split(".").len()
+        let direct = if entry.name.starts_with("1-1.") { steps == 2 } else { steps == 1 }
+        // A USB 3 hub shows up on both buses; count it once.
+        if direct && !internal && !(hub && entry.name.starts_with("2-")) { used += 1 }
+        devices.push(UsbDevice {
+            port: entry.name.clone(), name: or_else(name, "USB device"), id,
+            speed_mbps: number(slurp("$base/speed")).to_u64(),
+            power_ma: number(slurp("$base/bMaxPower").replace("mA", "")).to_u64(),
+            hub, internal,
+        })
+    }
+    devices.sort_by(|a: UsbDevice, b: UsbDevice| -> std.Ordering { a.port.cmp(b.port) })
+    UsbList { devices, free_ports: if used >= PHYSICAL_USB_PORTS { 0 } else { PHYSICAL_USB_PORTS - used } }
+}

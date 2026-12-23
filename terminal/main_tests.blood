@@ -1,0 +1,26 @@
+namespace nyxterm
+
+fn sample(origin: str, cookie: str) -> Head {
+    parse_head("GET /ws/terminal HTTP/1.1\r\nHost: pi:8443\r\nOrigin: $origin\r\nCookie: $cookie\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+test "only a same-origin request with a session gets a terminal" {
+    let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert refusal(sample("https://pi:8443", "a=1; nyx_session=$token")) == 0
+    assert refusal(sample("https://evil.example", "nyx_session=$token")) == 403
+    assert refusal(sample("https://pi:8443.evil.example", "nyx_session=$token")) == 403
+    assert refusal(sample("null", "nyx_session=$token")) == 403
+    assert refusal(sample("https://pi:8443", "")) == 401
+    assert refusal(sample("https://pi:8443", "nyx_session=short")) == 401
+    assert refusal(parse_head("")) == 404
+    assert refusal(parse_head("GET /ws/terminal HTTP/1.1\r\nHost: pi\r\nHost: evil\r\nOrigin: http://evil")) == 403
+}
+
+test "resize messages are bounded and anything else is ignored" {
+    let size = parse_resize("{\"type\":\"resize\",\"cols\":120,\"rows\":40}").get()?
+    assert size.cols == 120 && size.rows == 40
+    let huge = parse_resize("{\"type\":\"resize\",\"cols\":99999,\"rows\":0}").get()?
+    assert huge.cols == 1000 && huge.rows == 2
+    assert parse_resize("{\"type\":\"exec\",\"cols\":1,\"rows\":1}") is .None
+    assert parse_resize("rm -rf") is .None
+}

@@ -32,3 +32,40 @@ test "words, routes and devices" {
     assert names.len() == 1
     assert names[0] == "My Speaker"
 }
+
+test "a Wi-Fi line keeps colons in the name" {
+    let item = parse_wifi_line("*:91:WPA2:casa: 5G").get()?
+    assert item.ssid == "casa: 5G"
+    assert item.signal == 91
+    assert item.active
+    assert parse_wifi_line(" :40::") is .None
+}
+
+test "one entry per network, the strongest" {
+    let list: Vec<WifiNetwork> = []
+    add_network(mut list, parse_wifi_line("*:40:WPA2:casa").get()?)
+    add_network(mut list, parse_wifi_line(" :80:WPA2:casa").get()?)
+    assert list.len() == 1
+    assert list[0].signal == 80
+    assert list[0].active
+}
+
+test "Bluetooth addresses and Wi-Fi input are checked" {
+    assert is_mac("AA:bb:01:23:45:67")
+    assert !is_mac("AA:bb:01:23:45:6g")
+    assert !is_mac("AA-bb-01-23-45-67")
+    assert !is_mac("; reboot")
+    assert wifi_problem("casa", "") is .None
+    assert wifi_problem("casa", "short") is .Some(_)
+    assert wifi_problem("--help", "") is .Some(_)
+    assert wifi_problem("a\nb", "") is .Some(_)
+}
+
+test "a stored password record round-trips" {
+    let salt: Vec<u8> = Vec.filled<u8>(16, 7)
+    let hash: Vec<u8> = Vec.filled<u8>(32, 9)
+    let record = parse_record(encode_record(64, 2, 1, salt.view_of(), hash.view_of())).get()?
+    assert record.mem_kib == 64
+    assert record.hash.len() == 32
+    assert parse_record("argon2id$$1$$1$$1$$00$$00") is .None
+}

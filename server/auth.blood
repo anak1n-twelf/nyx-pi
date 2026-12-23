@@ -1,0 +1,421 @@
+namespace nyx
+
+// Login and session state for the web manager.
+//
+// Passwords are stored only as an Argon2id hash with a random 16-byte salt in a 0600 file
+// outside the web root. Session tokens are 32 random bytes; the server keeps only their
+// SHA-256 digest. Login attempts are globally rate limited.
+
+pub const SESSION_COOKIE: str = "nyx_session"
+pub const SESSION_MAX_AGE: u64 = 43200
+pub const MAX_SESSIONS: u64 = 128
+pub const MIN_PASSWORD_CHARS: u64 = 10
+pub const MAX_PASSWORD_BYTES: u64 = 4096
+pub const SALT_LEN: u64 = 16
+pub const HASH_LEN: u64 = 32
+
+/// Tuned on a Raspberry Pi 4 for roughly 150-250 ms per verification.
+pub const HASH_MEM_KIB: u32 = 65536
+pub const HASH_ITERATIONS: u32 = 2
+pub const HASH_PARALLELISM: u32 = 1
+
+@derive(std.Json)
+pub struct ErrorBody {
+    pub error: str,
+}
+
+pub fn error_json(status: u16, message: str) -> http.Response {
+    http.Response.json(status, ErrorBody { error: message.clone() })
+}
+
+pub struct PasswordRecord {
+    pub mem_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+    pub salt: Vec<u8>,
+    pub hash: Vec<u8>,
+}
+
+pub enum LoginOutcome {
+    Success { token: str },
+    Wrong,
+    RateLimited { retry_after_secs: u64 },
+    NotConfigured,
+}
+
+pub struct SessionEntry {
+    pub hash: str,
+    pub expires_ns: u64,
+}
+
+pub struct AuthState {
+    pub sessions: Vec<SessionEntry>,
+    pub failures: u64,
+    pub blocked_until_ns: u64,
+}
+
+/// The configured password file path: $NYX_PASSWORD_FILE or $HOME/.config/nyx/password.
+pub fn password_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("NYX_PASSWORD_FILE") is .Some(value) {
+        let trimmed = value.trim()
+        if trimmed.len() > 0 { return trimmed.clone() }
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(home) => if home.len() > 0 { "${home}/.config/nyx/password" } else { "" },
+        .None => "",
+    }
+}
+
+fn password_chars(password: str) -> u64 {
+    let count: u64 = 0
+    for _c: u32 in password.chars() { count += 1 }
+    count
+}
+
+/// Encodes a record as one text line: argon2id$mem$iterations$parallelism$salt_hex$hash_hex.
+pub fn encode_record(mem_kib: u32, iterations: u32, parallelism: u32, salt: [u8], hash: [u8]) -> str {
+    let out: str = "argon2id"
+    out.push("$")
+    std.text.push_u64(mut out, mem_kib.to_u64())
+    out.push("$")
+    std.text.push_u64(mut out, iterations.to_u64())
+    out.push("$")
+    std.text.push_u64(mut out, parallelism.to_u64())
+    out.push("$")
+    out.push(std.enc.hex_str(salt))
+    out.push("$")
+    out.push(std.enc.hex_str(hash))
+    out.push("\n")
+    out
+}
+
+pub fn parse_record(text: str) -> Option<PasswordRecord> {
+    let fields = text.trim().split("$")
+    if fields.len() != 6u64 { return .None }
+    if fields[0] != "argon2id" { return .None }
+    let mem = std.num.parse_u64(fields[1]) ?? return .None
+    let iterations = std.num.parse_u64(fields[2]) ?? return .None
+    let parallelism = std.num.parse_u64(fields[3]) ?? return .None
+    if mem < 8u64 || mem > 262144u64 { return .None }
+    if iterations < 1u64 || iterations > 20u64 { return .None }
+    if parallelism < 1u64 || parallelism > 8u64 { return .None }
+    let salt: Vec<u8> = try {
+        std.enc.hex_decode_vec(fields[4])?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    let hash: Vec<u8> = try {
+        std.enc.hex_decode_vec(fields[5])?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    if salt.len() != SALT_LEN || hash.len() != HASH_LEN { return .None }
+    .Some(PasswordRecord {
+        mem_kib: mem.to_u32(),
+        iterations: iterations.to_u32(),
+        parallelism: parallelism.to_u32(),
+        salt: move salt,
+        hash: move hash,
+    })
+}
+
+/// Loads the record only from a regular file with no group/other permission bits.
+pub fn load_password_record(path: str) -> Option<PasswordRecord> needs { std.sys.Fs } {
+    if path.len() == 0 { return .None }
+    try {
+        let st = std.sys.Fs.stat(path)?
+        if !(st.kind is std.sys.FileKind.File) { return .None }
+        if (st.mode & 0o077u16) != 0u16 { return .None }
+        let text = std.sys.Fs.read_text(path)?
+        parse_record(text)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn derive_hash(password: str, salt: [u8], mem_kib: u32, iterations: u32, parallelism: u32) -> Result<Vec<u8>, str> {
+    let pw: [u8] = password
+    try {
+        .Ok(std.crypto.argon2id(pw, salt, mem_kib, iterations, parallelism, HASH_LEN)?)
+    } catch {
+        err => .Err(std.text.show(err)),
+    }
+}
+
+pub fn verify_password(password: str, record: PasswordRecord) -> bool {
+    let derived = match derive_hash(password, record.salt.view_of(), record.mem_kib, record.iterations, record.parallelism) {
+        .Ok(value) => value,
+        .Err(_) => return false,
+    }
+    std.crypto.ct_eq(derived.view_of(), record.hash.view_of())
+}
+
+/// Writes a fresh 0600 password file, creating parent directories when missing.
+pub fn set_password_file(path: str, password: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Random } {
+    if path.len() == 0 { return .Err("password file path is empty (HOME is not set)") }
+    let chars = password_chars(password)
+    if chars < MIN_PASSWORD_CHARS { return .Err("password must be at least 10 characters") }
+    if password.len() > MAX_PASSWORD_BYTES { return .Err("password is too long") }
+    let salt: Vec<u8> = try {
+        std.sys.Random.bytes(SALT_LEN)?
+    } catch {
+        err => return .Err(std.text.show(err)),
+    }
+    let hash: Vec<u8> = match derive_hash(password, salt.view_of(), HASH_MEM_KIB, HASH_ITERATIONS, HASH_PARALLELISM) {
+        .Ok(value) => value,
+        .Err(message) => return .Err("could not hash password: ${message}"),
+    }
+    let record = encode_record(HASH_MEM_KIB, HASH_ITERATIONS, HASH_PARALLELISM, salt.view_of(), hash.view_of())
+    let parent: str = try {
+        std.path.parent(path)?
+    } catch {
+        std.NotFound { .. } => "",
+    }
+    if parent.len() > 0 {
+        try {
+            if !std.sys.Fs.exists(parent)? { std.sys.Fs.make_dir_all(parent)? }
+        } catch {
+            err => return .Err(std.text.show(err)),
+        }
+    }
+    try {
+        let f: std.sys.AtomicFile = std.sys.AtomicFile.create(path, 0o600)?
+        if (try std.sys.AtomicFile.write_all(f, record)) is .Err(e) {
+            std.sys.AtomicFile.abort(move f)
+            return .Err("could not write the password file: ${e.kind}")
+        }
+        std.sys.AtomicFile.commit(move f)?
+    } catch {
+        err => return .Err(std.text.show(err)),
+    }
+    .Ok(())
+}
+
+fn hash_token(token: str) -> str {
+    let raw: [u8] = token
+    let digest: [u8; 32] = std.crypto.sha256(raw)
+    std.enc.hex_32(digest)
+}
+
+fn token_format_ok(token: str) -> bool {
+    token.len() == 64u64 && std.enc.is_lower_hex(token)
+}
+
+fn prune_sessions(mut st: AuthState, now_ns: u64) {
+    let fresh: Vec<SessionEntry> = Vec.with_capacity(st.sessions.len())
+    for i in 0..st.sessions.len() {
+        if st.sessions.get_view(i) is .Some(entry) {
+            if entry.expires_ns > now_ns {
+                fresh.push(SessionEntry { hash: entry.hash.clone(), expires_ns: entry.expires_ns })
+            }
+        }
+    }
+    st.sessions = move fresh
+}
+
+fn add_session(mut st: AuthState, move hash: str, expires_ns: u64) {
+    if st.sessions.len() >= MAX_SESSIONS {
+        let oldest_idx: u64 = 0u64
+        let oldest_exp: u64 = std.u64.MAX
+        for i in 0..st.sessions.len() {
+            if st.sessions.get_view(i) is .Some(entry) {
+                if entry.expires_ns < oldest_exp {
+                    oldest_idx = i
+                    oldest_exp = entry.expires_ns
+                }
+            }
+        }
+        let kept: Vec<SessionEntry> = Vec.with_capacity(MAX_SESSIONS - 1u64)
+        for i in 0..st.sessions.len() {
+            if i != oldest_idx {
+                if st.sessions.get_view(i) is .Some(entry) {
+                    kept.push(SessionEntry { hash: entry.hash.clone(), expires_ns: entry.expires_ns })
+                }
+            }
+        }
+        st.sessions = move kept
+    }
+    st.sessions.push(SessionEntry { hash: move hash, expires_ns })
+}
+
+fn session_lookup(st: AuthState, hash: str, now_ns: u64) -> bool {
+    let digest: [u8] = hash
+    for i in 0..st.sessions.len() {
+        if st.sessions.get_view(i) is .Some(entry) {
+            let stored: [u8] = entry.hash
+            if std.crypto.ct_eq(stored, digest) {
+                return entry.expires_ns > now_ns
+            }
+        }
+    }
+    false
+}
+
+fn remove_session(mut st: AuthState, hash: str) {
+    let digest: [u8] = hash
+    let kept: Vec<SessionEntry> = Vec.with_capacity(st.sessions.len())
+    for i in 0..st.sessions.len() {
+        if st.sessions.get_view(i) is .Some(entry) {
+            let stored: [u8] = entry.hash
+            if !std.crypto.ct_eq(stored, digest) {
+                kept.push(SessionEntry { hash: entry.hash.clone(), expires_ns: entry.expires_ns })
+            }
+        }
+    }
+    st.sessions = move kept
+}
+
+fn rate_limit_delay_ns(failures: u64) -> u64 {
+    if failures < 5u64 { return 0u64 }
+    let shift = failures - 5u64
+    if shift > 6u64 { shift = 6u64 }
+    let secs: u64 = 1u64 << shift
+    secs * 1_000_000_000u64
+}
+
+pub shareable service Auth {
+    fn configured() -> bool;
+    fn login(password: str) -> LoginOutcome;
+    fn session_valid(token: str) -> bool;
+    fn logout(token: str);
+}
+
+fn blocked_seconds(state: std.sync.Shared<std.sync.Mutex<AuthState>>, now: u64) -> u64 {
+    std.sync.Shared.with_mutex(state, { mut st =>
+        if now < st.blocked_until_ns { (st.blocked_until_ns - now + 999_999_999) / 1_000_000_000 } else { 0 }
+    })
+}
+
+fn open_session(state: std.sync.Shared<std.sync.Mutex<AuthState>>, key: str, now: u64) {
+    std.sync.Shared.with_mutex(state, { mut st =>
+        prune_sessions(mut st, now)
+        add_session(mut st, key.clone(), now + SESSION_MAX_AGE * 1_000_000_000)
+        st.failures = 0
+        st.blocked_until_ns = 0
+    })
+}
+
+fn count_failure(state: std.sync.Shared<std.sync.Mutex<AuthState>>, now: u64) {
+    std.sync.Shared.with_mutex(state, { mut st =>
+        prune_sessions(mut st, now)
+        st.failures += 1
+        let delay = rate_limit_delay_ns(st.failures)
+        if delay > 0 { st.blocked_until_ns = now + delay }
+    })
+}
+
+fn try_login(state: std.sync.Shared<std.sync.Mutex<AuthState>>, password_file: str, password: str) -> LoginOutcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let wait = blocked_seconds(state, now)
+    if wait > 0 { return .RateLimited { retry_after_secs: wait } }
+    let .Some(record) = load_password_record(password_file) else { return .NotConfigured }
+    if !verify_password(password, record) {
+        count_failure(state, now)
+        return .Wrong
+    }
+    let bytes: Vec<u8> = try { std.sys.Random.bytes(32)? } catch { _ => return .Wrong }
+    let token = std.enc.hex_str(bytes.view_of())
+    open_session(state, hash_token(token), now)
+    .Success { token }
+}
+
+fn session_open(state: std.sync.Shared<std.sync.Mutex<AuthState>>, key: str) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with_mutex(state, { mut st => session_lookup(st, key, now) })
+}
+
+pub layer AuthLive(password_file: str): Auth needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<AuthState>> = std.sync.Shared.new_mutex(AuthState { sessions: Vec.new(), failures: 0, blocked_until_ns: 0 })
+
+    fn configured() -> bool { load_password_record(password_file) is .Some(_) }
+
+    fn login(password: str) -> LoginOutcome { try_login(state, password_file, password) }
+
+    fn session_valid(token: str) -> bool {
+        token_format_ok(token) && session_open(state, hash_token(token))
+    }
+
+    fn logout(token: str) {
+        if !token_format_ok(token) { return }
+        let key = hash_token(token)
+        std.sync.Shared.with_mutex(state, { mut st => remove_session(mut st, key) })
+    }
+}
+
+/// The nyx_session cookie value from the request, when present and valid UTF-8.
+pub fn session_cookie(req: http.Request) -> Option<str> {
+    http.cookie_str_opt(req.wire(), req.rx.view_of(), SESSION_COOKIE)
+}
+
+pub fn authenticated(req: http.Request) -> bool needs { Auth } {
+    match session_cookie(req) {
+        .Some(token) => Auth.session_valid(token),
+        .None => false,
+    }
+}
+
+/// True when the request has an Origin header and its authority (host[:port]) equals Host.
+pub fn origin_matches_host(req: http.Request) -> bool {
+    let .Some(origin_raw) = req.header("Origin") else { return false }
+    let .Some(host_raw) = req.header("Host") else { return false }
+    let origin = origin_raw.trim()
+    let host = host_raw.trim()
+    if host.len() == 0u64 { return false }
+    let rest: str = if origin.starts_with("http://") {
+        origin[7u64..origin.len()]
+    } else if origin.starts_with("https://") {
+        origin[8u64..origin.len()]
+    } else {
+        return false
+    }
+    let slash: u64 = try { rest.find("/")? } catch { std.NotFound { .. } => rest.len() }
+    let authority = rest[0u64..slash]
+    authority.eq_ignore_ascii_case(host)
+}
+
+/// POST guard: Origin may be absent, but when present its host must equal Host.
+pub fn origin_allowed(req: http.Request) -> bool {
+    if req.header("Origin") is .None { true } else { origin_matches_host(req) }
+}
+
+pub fn x_nyx_ok(req: http.Request) -> bool {
+    match req.header("X-Nyx") {
+        .Some(value) => value.trim() == "1",
+        .None => false,
+    }
+}
+
+pub fn post_guard(req: http.Request) -> Option<http.Response> {
+    if req.head.method is http.Method.Post {
+        if !x_nyx_ok(req) || !origin_allowed(req) {
+            return .Some(error_json(403u16, "forbidden"))
+        }
+    }
+    .None
+}
+
+pub fn is_secure_request(req: http.Request) -> bool {
+    match req.header("X-Forwarded-Proto") {
+        .Some(value) => value.trim().eq_ignore_ascii_case("https"),
+        .None => false,
+    }
+}
+
+pub fn session_cookie_header(token: str, secure: bool) -> str {
+    let base = "${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE}"
+    if secure { "${base}; Secure" } else { base }
+}
+
+pub fn clear_session_cookie_header(secure: bool) -> str {
+    let base = "${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+    if secure { "${base}; Secure" } else { base }
+}
+
+/// Returns the 401/403 response that stops a /ws/terminal upgrade before its handshake, or None
+/// when the request carries a valid session cookie and a matching Origin.
+pub fn upgrade_gate(req: http.Request) -> Option<http.Response> needs { Auth } {
+    if !authenticated(req) { return .Some(error_json(401u16, "login required")) }
+    if !origin_matches_host(req) { return .Some(error_json(403u16, "forbidden")) }
+    .None
+}
