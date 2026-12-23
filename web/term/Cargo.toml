@@ -1,0 +1,19 @@
+[package]
+name = "nyx-term"
+version = "0.1.0"
+edition = "2021"
+description = "Terminal emulator widget for Rune (wasm/browser) that talks to a PTY server over WebSocket"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+vte = "0.15"
+unicode-width = "0.2"
+rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false, features = ["full-runtime", "terminal-grid", "web-browser", "text-edit", "cpu-boot"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.129"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Location", "WebSocket", "BinaryType", "Event", "MessageEvent", "CloseEvent"] }

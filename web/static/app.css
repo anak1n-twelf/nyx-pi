@@ -1,0 +1,49 @@
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: pinch-zoom;
+  background: #0b1222;
+}
+
+#status {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 28px;
+  text-align: center;
+  font: 14px/1.65 "OpenMono", ui-monospace, Menlo, Consolas, monospace;
+  color: #cfd9ee;
+  background: linear-gradient(160deg, #0c1324, #070b14);
+}
+
+#status[hidden] {
+  display: none;
+}
+
+.plain {
+  position: fixed;
+  inset: 0;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 28px;
+  text-align: center;
+  font: 14px/1.65 ui-monospace, Menlo, Consolas, monospace;
+  color: #f2f5fc;
+  background: #0b1222;
+}
+
+:focus-visible {
+  outline: 2px solid var(--rune-focus, Highlight);
+  outline-offset: 2px;
+}

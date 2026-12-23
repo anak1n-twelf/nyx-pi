@@ -3,7 +3,7 @@ namespace nyx
 pub const STATIC_ROUTE_BASE: u32 = 1000
 pub const MAX_ASSET_BYTES: u64 = 67108864
 
-pub const CSP_APP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+pub const CSP_APP: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 pub const CSP_LEGACY: str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 pub const CSP_API: str = "default-src 'none'; frame-ancestors 'none'"
 
@@ -190,18 +190,23 @@ pub fn serve_asset(asset: Asset, req: http.Request) -> http.Response needs { std
     } else {
         asset.file.clone()
     }
+    // Scripts carry the page's policy because a worker takes the one its own file came with.
+    let is_page: bool = asset.content_type.starts_with("text/html") || asset.content_type.starts_with("text/javascript")
+    let csp: str = if is_page {
+        if asset.legacy { CSP_LEGACY } else { CSP_APP }
+    } else {
+        CSP_API
+    }
+    let tag = asset_tag(path)
+    if tag.len() > 0 && req.header("If-None-Match") == .Some(tag.clone()) {
+        return revalidate(with_security_headers(http.Response.empty(304u16), csp), tag)
+    }
     let body = try {
         std.sys.Fs.read_regular_bounded(path, MAX_ASSET_BYTES)?
     } catch {
         std.sys.IoError { .. } => {
             return with_security_headers(move http.Response.status(404u16), CSP_API)
         },
-    }
-    let is_html: bool = asset.content_type.starts_with("text/html")
-    let csp: str = if is_html {
-        if asset.legacy { CSP_LEGACY } else { CSP_APP }
-    } else {
-        CSP_API
     }
     let r = http.Response.bytes(200u16, std.bytes.Bytes.into_vec(move body))
     r = r.with_content_type(asset.content_type)
@@ -211,5 +216,21 @@ pub fn serve_asset(asset: Asset, req: http.Request) -> http.Response needs { std
     if use_gz {
         r = r.with_header("Content-Encoding", "gzip")
     }
-    with_security_headers(move r, csp)
+    revalidate(with_security_headers(move r, csp), tag)
+}
+
+/// Changes whenever the file does. The app is several megabytes, so a browser that already has it
+/// only asks whether it is still current.
+fn asset_tag(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        "\"${st.len}-${st.modified.ns}\""
+    } catch {
+        std.sys.IoError { .. } => "",
+    }
+}
+
+fn revalidate(move r: http.Response, tag: str) -> http.Response {
+    if tag.len() == 0 { return r }
+    http.Response.with_header(move r, "Cache-Control", "no-cache").with_header("ETag", tag)
 }
