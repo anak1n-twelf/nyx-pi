@@ -1,0 +1,15 @@
+[Unit]
+Description=Nyx-Pi web manager (Blood)
+After=NetworkManager.service bluetooth.service
+
+[Service]
+User=nyx
+Group=nyx
+ExecStart=/usr/local/lib/nyx-web/nyx-server /usr/local/lib/nyx-web
+Restart=on-failure
+RestartSec=3
+UMask=0077
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

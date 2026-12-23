@@ -1,0 +1,12 @@
+[Unit]
+Description=Nyx-Pi web terminal
+CollectMode=inactive-or-failed
+
+[Service]
+User=nyx
+Group=nyx
+WorkingDirectory=~
+ExecStart=/usr/local/lib/nyx-web/nyx-terminal
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
