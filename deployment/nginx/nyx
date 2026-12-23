@@ -1,69 +1,46 @@
 server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
 
     server_name _;
+    server_tokens off;
 
-    # Apple captive portal detection
-    location = /hotspot-detect.html {
-        return 302 http://10.42.0.1/setup;
-    }
+    ssl_certificate /etc/nyx-manager/tls/fullchain.pem;
+    ssl_certificate_key /etc/nyx-manager/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:NYX_TLS:10m;
+    ssl_session_timeout 10m;
 
-    location = /library/test/success.html {
-        return 302 http://10.42.0.1/setup;
-    }
+    auth_basic "Nyx-Pi administration";
+    auth_basic_user_file /etc/nyx-manager/web-auth.htpasswd;
 
-    # Android captive portal detection
-    location = /generate_204 {
-        return 302 http://10.42.0.1/setup;
-    }
+    allow 127.0.0.1;
+    allow ::1;
+    allow 192.168.1.0/24;
+    deny all;
 
-    location = /gen_204 {
-        return 302 http://10.42.0.1/setup;
-    }
-
-    # Windows captive portal detection
-    location = /connecttest.txt {
-        return 302 http://10.42.0.1/setup;
-    }
-
-    location = /ncsi.txt {
-        return 302 http://10.42.0.1/setup;
-    }
-
-    # Other captive portal probes
-    location = /canonical.html {
-        return 302 http://10.42.0.1/setup;
-    }
-
-    # NYX Manager
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://unix:/run/nyx-manager/nyx-manager.sock;
         proxy_http_version 1.1;
 
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-
-    # NYX WebSocket endpoints
     location /ws/ {
-        proxy_pass http://127.0.0.1:8080;
-
+        proxy_pass http://unix:/run/nyx-manager/nyx-manager.sock;
         proxy_http_version 1.1;
 
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
         proxy_read_timeout 86400;
         proxy_send_timeout 86400;
     }
-
 }

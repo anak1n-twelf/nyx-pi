@@ -184,9 +184,9 @@ def paired_devices() -> list[dict[str, Any]]:
     for raw in output.splitlines():
 
         match = re.match(
-            r"^Device\\s+"
+            r"^Device\s+"
             r"([0-9A-Fa-f:]{17})"
-            r"\\s+(.+)$",
+            r"\s+(.+)$",
             raw.strip(),
         )
 
@@ -1093,7 +1093,10 @@ def connect(
 
     return run(
         [
-            "bluetoothctl",
+            "sudo",
+            "-n",
+            "/usr/local/sbin/"
+            "nyx-bluetooth-command",
             "connect",
             mac,
         ],
@@ -1112,7 +1115,10 @@ def disconnect(
 
     return run(
         [
-            "bluetoothctl",
+            "sudo",
+            "-n",
+            "/usr/local/sbin/"
+            "nyx-bluetooth-command",
             "disconnect",
             mac,
         ],
@@ -1131,7 +1137,10 @@ def forget(
 
     return run(
         [
-            "bluetoothctl",
+            "sudo",
+            "-n",
+            "/usr/local/sbin/"
+            "nyx-bluetooth-command",
             "remove",
             mac,
         ],

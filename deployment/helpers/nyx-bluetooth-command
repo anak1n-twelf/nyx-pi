@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ACTION="${1:-}"
+MAC="${2:-}"
+
+case "$ACTION" in
+    connect|disconnect|remove|trust|untrust)
+        ;;
+    *)
+        echo "Unsupported Bluetooth action" >&2
+        exit 2
+        ;;
+esac
+
+if [[ ! "$MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]; then
+    echo "Invalid Bluetooth MAC address" >&2
+    exit 2
+fi
+
+exec /usr/bin/bluetoothctl "$ACTION" "${MAC^^}"

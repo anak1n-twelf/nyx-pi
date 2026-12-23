@@ -81,25 +81,25 @@ def framebuffer_info():
 
 
 def boot_overlay():
-    config = Path(
-        "/boot/firmware/config.txt"
-    )
+    for candidate in (
+        Path("/boot/firmware/config.txt"),
+        Path("/boot/config.txt"),
+    ):
+        if not candidate.exists():
+            continue
 
-    if not config.exists():
-        return "Unknown"
+        try:
+            for line in candidate.read_text().splitlines():
+                line = line.strip()
 
-    try:
-        for line in config.read_text().splitlines():
-            line = line.strip()
+                if (
+                    line.startswith("dtoverlay=piscreen")
+                    and not line.startswith("#")
+                ):
+                    return line
 
-            if (
-                line.startswith("dtoverlay=piscreen")
-                and not line.startswith("#")
-            ):
-                return line
-
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     return "Not configured"
 

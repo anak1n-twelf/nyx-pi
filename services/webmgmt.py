@@ -447,7 +447,10 @@ def overview():
         "recovery": recovery,
 
         "services": {
-            "ssh": service_active("ssh"),
+            "ssh": (
+                service_active("sshd")
+                or service_active("ssh")
+            ),
             "manager": service_active(
                 "nyx-manager.service"
             ),

@@ -4,6 +4,22 @@
 
 Nyx-Pi turns a headless Raspberry Pi into a locally managed network appliance with a web dashboard, physical status display, browser terminal, Bluetooth management and an emergency Wi-Fi Recovery system.
 
+## Raspberry Pi preparation
+
+See [the Raspberry Pi preparation guide](deployment/RASPBERRY-PI.md) before deployment. The current prototype exposes powerful management functions without sufficient authentication and is not ready for deployment on an untrusted network.
+
+## Secure web deployment
+
+The manager listens only on a restricted Unix socket at `/run/nyx-manager/nyx-manager.sock`. Nginx terminates TLS, applies HTTP Basic authentication and proxies the dashboard, API and WebSocket terminal. The supplied configuration allows web access only from the local `192.168.1.0/24` network.
+
+Deployment files:
+
+- `deployment/nginx/nginx.conf`
+- `deployment/nginx/nyx`
+- `deployment/systemd/nyx-manager.service`
+
+Keep the TLS private key, Basic Auth file and generated web password outside the repository. The recovery watchdog and physical display remain optional and should stay disabled until their hardware and NetworkManager profile are verified.
+
 ## Current working features
 
 ### Web Dashboard

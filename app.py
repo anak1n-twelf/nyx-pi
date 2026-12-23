@@ -3,20 +3,46 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import psutil
 
-from fastapi import FastAPI, BackgroundTasks, HTTPException
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from routes.bluetooth import router as bluetooth_router
 from routes.terminal import router as terminal_router
 from routes.webmgmt import router as webmgmt_router
 from routes.display_panel import router as display_panel_router
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 
 app = FastAPI(title="NYX Manager")
+
+
+@app.middleware("http")
+async def reject_cross_site_writes(request: Request, call_next):
+    if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        referer = request.headers.get("referer")
+        fetch_site = request.headers.get("sec-fetch-site")
+
+        if fetch_site in {"cross-site", "same-site"}:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-site request rejected"},
+            )
+
+        source = origin or referer
+        if source and urlparse(source).netloc != host:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-site request rejected"},
+            )
+
+    return await call_next(request)
+
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -131,7 +157,10 @@ def api_status():
         "ip": ipv4(),
         "connection": conn or "Not connected",
         "recovery": conn == AP_CONNECTION,
-        "ssh": cmd(["systemctl", "is-active", "ssh"]) == "active",
+        "ssh": (
+            cmd(["systemctl", "is-active", "sshd"]) == "active"
+            or cmd(["systemctl", "is-active", "ssh"]) == "active"
+        ),
         "bluetooth": "Powered: yes" in bt,
         "cpu": round(psutil.cpu_percent(interval=0.05), 1),
         "temperature": cpu_temp(),
@@ -225,17 +254,24 @@ def api_rescan():
         }
 
     try:
-        subprocess.run(
+        result = subprocess.run(
             [
                 "sudo",
                 "/usr/local/sbin/nyx-wifi-scan",
             ],
             timeout=20,
             check=False,
+            capture_output=True,
+            text=True,
         )
 
         return {
-            "ok": True,
+            "ok": result.returncode == 0,
+            "message": (
+                ""
+                if result.returncode == 0
+                else result.stderr.strip() or "Wi-Fi scan failed"
+            ),
         }
 
     except Exception as exc:
