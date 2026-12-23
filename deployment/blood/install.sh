@@ -65,11 +65,11 @@ systemctl reload nginx
 
 if command -v ufw >/dev/null; then ufw allow from "$LAN" to any port "$PORT" proto tcp comment nyx-web; fi
 
-if ! runuser -u nyx -- test -s /home/nyx/.config/nyx/password; then
-    echo
-    echo "Choose the password for the web manager."
-    runuser -u nyx -- env HOME=/home/nyx "$DEST/nyx-server" --set-password || echo "No password saved. Set it later: sudo -u nyx -H $DEST/nyx-server --set-password"
-fi
+# The password is chosen in the browser on the first visit; the server only needs a place to keep it.
+install -d -o nyx -g nyx -m 700 /home/nyx/.config /home/nyx/.config/nyx
 
 systemctl --no-pager --lines=0 status nyx-web.service nyx-terminal.socket | grep -E 'nyx-|Active'
 echo "Ready: https://$(ip -4 -o addr show wlan0 | awk '{print $4}' | cut -d/ -f1):$PORT/"
+if ! runuser -u nyx -- test -e /home/nyx/.config/nyx/password; then
+    echo "Open it now and choose the password: until you do, anyone on your network can."
+fi

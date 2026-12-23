@@ -86,14 +86,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn screen(s: &State, p: &Palette, cx: &mut Cx<State>) -> El {
     let mut theme = if p.dark { nyx_term::TermTheme::dark() } else { nyx_term::TermTheme::light() };
-    // The panel behind it paints the background, rounded corners included.
     theme.background = theme.background.alpha(0.0);
     s.term.view(cx, &theme)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn screen(_s: &State, p: &Palette, _cx: &mut Cx<State>) -> El {
-    body("nyx@nyx-pi:~$", 13.0, p.terminal_text)
+    body("nyx@nyx-pi:~$", TEXT_BODY, p.terminal_text)
 }
 
 /// Keys a phone's keyboard doesn't have.
@@ -115,24 +114,25 @@ fn touch_keys(p: &Palette) -> El {
                 .hit()
                 .grow(1.0)
                 .flex_basis(0.0)
-                .h(38.0)
-                .radius(11.0)
+                .h(34.0)
+                .radius(8.0)
                 .center()
-                .fill(p.glass_strong)
-                .border(1.0, p.glass_border_bottom)
+                .fill(rune::Color::TRANSPARENT)
+                .border(1.0, p.border)
+                .hover_fill(p.row_hover)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.term.send(bytes);
                     s.term_focus = true;
                     tx.request_poll();
                 })
-                .child(strong(label, 12.5, p.text)),
+                .child(txt(label, TEXT_META, 400.0, p.text)),
         );
     }
     keys
 }
 
 pub fn panel(s: &State, p: &Palette, narrow: bool, height: f32, cx: &mut Cx<State>) -> El {
-    let (label, dot, color, live) = match s.term.status() {
+    let (label, dot_color, color, live) = match s.term.status() {
         Status::Connected => ("Connected".to_string(), p.ok_dot, p.ok_text, true),
         Status::Connecting => ("Connecting…".to_string(), p.warn_dot, p.warn_text, true),
         Status::Exited(Some(code)) => (format!("Shell ended (code {code})"), p.neutral_dot, p.text_secondary, false),
@@ -141,40 +141,31 @@ pub fn panel(s: &State, p: &Palette, narrow: bool, height: f32, cx: &mut Cx<Stat
         Status::Idle => ("Not connected".to_string(), p.neutral_dot, p.text_secondary, false),
     };
     let action = if live {
-        button(p, "term-disconnect", "Close", BtnKind::Secondary, Some(ICON_SIGN_OUT)).on_press(close)
+        button(p, "term-disconnect", "Close", BtnKind::SmallSecondary, None).on_press(close)
     } else {
-        button(p, "term-new", "New session", BtnKind::Primary, Some(ICON_PLUS)).on_press(open)
+        button(p, "term-new", "New session", BtnKind::SmallSecondary, Some(ICON_PLUS)).on_press(open)
     };
-    let title = row()
-        .items_center()
-        .gap(11.0)
-        .child(icon_tile(ICON_TERMINAL, Tone::Green, p, 38.0))
-        .child(col().gap(2.0).items_start().child(strong("Shell", 15.0, p.text)).child(status_value(p, dot, &label, color)));
-    let background = if p.dark { rune::Color::srgb(0x12141a).alpha(0.72) } else { rune::Color::srgb(0xfbfaf7).alpha(0.88) };
-    let mut card = col()
+    let title = row().items_center().gap(8.0)
+        .child(dot(dot_color))
+        .child(txt(label, TEXT_BODY, 400.0, color));
+    let mut shell = col()
         .key("terminal-card")
         .w_full()
-        .gap(12.0)
-        .padding(if narrow { 12.0 } else { 16.0 })
-        .radius(22.0)
-        .fill(p.glass)
-        .backdrop_blur(rune::BackdropBlur::new(24.0).saturate(1.7))
-        .border_gradient(1.0, p.glass_border_top, p.glass_border_bottom)
-        .shadow(16.0, 36.0, p.card_shadow)
+        .gap(8.0)
         .child(row().w_full().items_center().justify_between().gap(10.0).child(title).child(action))
         .child(
             el().key("terminal-screen")
                 .w_full()
                 .h(height)
-                .radius(14.0)
-                .clip_rounded(14.0)
-                .fill(background)
-                .border(1.0, p.glass_border_bottom)
+                .radius(10.0)
+                .clip_rounded(10.0)
+                .fill(p.terminal_bg)
+                .border(1.0, p.border)
                 .padding(if narrow { 8.0 } else { 12.0 })
                 .child(screen(s, p, cx)),
         );
     if narrow {
-        card = card.child(touch_keys(p));
+        shell = shell.child(touch_keys(p));
     }
-    card
+    shell
 }

@@ -3,7 +3,7 @@
 Contract between the server (`server/`, Blood 0.0.19) and the web app (`web/`, Rune compiled to WebAssembly).
 
 ## Rules
-- Every `/api/*` route except `/api/session` and `/api/login` answers `401 {"error":"login required"}` without a valid session. So does `/ws/terminal`, before the upgrade.
+- Every `/api/*` route except `/api/session`, `/api/login` and `/api/setup` answers `401 {"error":"login required"}` without a valid session. So does `/ws/terminal`, before the upgrade.
 - Session cookie: `nyx_session`, 32 random bytes in hex, `HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`, plus `Secure` when `X-Forwarded-Proto` is `https`. Sessions live in memory; the server stores only a hash of each token.
 - Every `POST` must carry the header `X-Nyx: 1` and, when `Origin` is present, an `Origin` whose host equals `Host`. Otherwise `403`. `/ws/terminal` requires a matching `Origin`.
 - Errors are `{"error": "<short text for a person>"}` with a 4xx or 5xx status.
@@ -15,6 +15,7 @@ Contract between the server (`server/`, Blood 0.0.19) and the web app (`web/`, R
 |---|---|---|
 | `GET /api/session` | | `{"authenticated":bool,"configured":bool}` (`configured`: a password has been set) |
 | `POST /api/login` | `{"password":str}` | `200 {"ok":true}` + cookie; `401` wrong; `429` too many tries |
+| `POST /api/setup` | `{"password":str}` | first visit only: saves the password and logs in, `200 {"ok":true}` + cookie; `400` too short or not saved; `409` a password file already exists |
 | `POST /api/logout` | | `{"ok":true}`, ends the session |
 | `GET /api/overview` | | see `server/status.blood` `Overview` |
 | `GET /api/network/status` | | see `Network` |

@@ -19,6 +19,7 @@ const BT_CONNECT: u32 = 111
 const BT_DISCONNECT: u32 = 112
 const BT_FORGET: u32 = 113
 const USB: u32 = 114
+const SETUP: u32 = 115
 
 /// The last CPU sample and the percentage it gave, so a request never sleeps to measure.
 struct CpuMeter { last: CpuTimes, percent: f64 }
@@ -51,7 +52,7 @@ layer Routes(files: Vec<Asset>): http.Exchange {
             b.add_with_plan(.Get, path, id, http.BodyPlan.Worker { max_bytes: .Some(0) })?
         }
         for (path, id) in [
-            ("/api/login", LOGIN), ("/api/logout", LOGOUT),
+            ("/api/login", LOGIN), ("/api/setup", SETUP), ("/api/logout", LOGOUT),
             ("/api/network/scan", WIFI_SCAN), ("/api/network/connect", WIFI_CONNECT),
             ("/api/bluetooth/scan", BT_SCAN), ("/api/bluetooth/pair", BT_PAIR),
             ("/api/bluetooth/connect", BT_CONNECT), ("/api/bluetooth/disconnect", BT_DISCONNECT),
@@ -79,6 +80,8 @@ layer Work(files: Vec<Asset>): http.WorkerHandler needs { Auth, Programs, std.sy
             http.Response.json(200, SessionInfo { authenticated: authenticated(req), configured: Auth.configured() })
         } else if id == LOGIN {
             login(req)
+        } else if id == SETUP {
+            setup(req)
         } else if !authenticated(req) {
             error_json(401, "login required")
         } else if id == STATUS {
@@ -155,6 +158,17 @@ fn login(req: http.Request) -> http.Response needs { Auth } {
         .RateLimited { retry_after_secs } => error_json(429, "Too many tries. Wait $retry_after_secs seconds.")
             .with_header("Retry-After", "$retry_after_secs")
         .NotConfigured => error_json(401, "No password is set yet.")
+    }
+}
+
+/// Chooses the first password. Only works while there is none.
+fn setup(req: http.Request) -> http.Response needs { Auth } {
+    let .Some(body) = body_of<LoginBody>(req) else { return error_json(400, "Send a password.") }
+    match Auth.setup(body.password) {
+        .Success { token } => http.Response.json(200, Done { ok: true })
+            .with_header("Set-Cookie", session_cookie_header(token, is_secure_request(req)))
+        .AlreadySet => error_json(409, "A password is already set.")
+        .Refused { message } => error_json(400, message)
     }
 }
 

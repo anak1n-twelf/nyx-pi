@@ -43,6 +43,12 @@ pub enum LoginOutcome {
     NotConfigured,
 }
 
+pub enum SetupOutcome {
+    Success { token: str },
+    AlreadySet,
+    Refused { message: str },
+}
+
 pub struct SessionEntry {
     pub hash: str,
     pub expires_ns: u64,
@@ -52,6 +58,7 @@ pub struct AuthState {
     pub sessions: Vec<SessionEntry>,
     pub failures: u64,
     pub blocked_until_ns: u64,
+    pub setting_up: bool,
 }
 
 /// The configured password file path: $NYX_PASSWORD_FILE or $HOME/.config/nyx/password.
@@ -277,6 +284,7 @@ fn rate_limit_delay_ns(failures: u64) -> u64 {
 pub shareable service Auth {
     fn configured() -> bool;
     fn login(password: str) -> LoginOutcome;
+    fn setup(password: str) -> SetupOutcome;
     fn session_valid(token: str) -> bool;
     fn logout(token: str);
 }
@@ -320,17 +328,45 @@ fn try_login(state: std.sync.Shared<std.sync.Mutex<AuthState>>, password_file: s
     .Success { token }
 }
 
+/// Whether this request is the only one choosing the first password right now.
+fn claim_setup(state: std.sync.Shared<std.sync.Mutex<AuthState>>) -> bool {
+    std.sync.Shared.with_mutex(state, { mut st =>
+        let free = !st.setting_up
+        st.setting_up = true
+        free
+    })
+}
+
+/// Saves the first password and logs in. Any file already there counts as a password, even one
+/// that can't be read, so damage to it never lets the next visitor choose a new one.
+fn try_setup(state: std.sync.Shared<std.sync.Mutex<AuthState>>, password_file: str, password: str) -> SetupOutcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let taken = try { std.sys.Fs.exists(password_file)? } catch { _ => true }
+    if taken { return .AlreadySet }
+    if set_password_file(password_file, password) is .Err(message) { return .Refused { message } }
+    match try_login(state, password_file, password) {
+        .Success { token } => .Success { token },
+        _ => .Refused { message: "The password was saved. Sign in with it." },
+    }
+}
+
 fn session_open(state: std.sync.Shared<std.sync.Mutex<AuthState>>, key: str) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     std.sync.Shared.with_mutex(state, { mut st => session_lookup(st, key, now) })
 }
 
 pub layer AuthLive(password_file: str): Auth needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    let state: std.sync.Shared<std.sync.Mutex<AuthState>> = std.sync.Shared.new_mutex(AuthState { sessions: Vec.new(), failures: 0, blocked_until_ns: 0 })
+    let state: std.sync.Shared<std.sync.Mutex<AuthState>> = std.sync.Shared.new_mutex(AuthState { sessions: Vec.new(), failures: 0, blocked_until_ns: 0, setting_up: false })
 
     fn configured() -> bool { load_password_record(password_file) is .Some(_) }
 
     fn login(password: str) -> LoginOutcome { try_login(state, password_file, password) }
+
+    fn setup(password: str) -> SetupOutcome {
+        if !claim_setup(state) { return .AlreadySet }
+        let outcome = try_setup(state, password_file, password)
+        std.sync.Shared.with_mutex(state, { mut st => st.setting_up = false })
+        outcome
+    }
 
     fn session_valid(token: str) -> bool {
         token_format_ok(token) && session_open(state, hash_token(token))

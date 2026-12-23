@@ -57,16 +57,6 @@ impl Page {
             Self::System => ICON_CHIP,
         }
     }
-    pub fn tone(self) -> Tone {
-        match self {
-            Self::Overview => Tone::Blue,
-            Self::Network => Tone::Teal,
-            Self::Bluetooth => Tone::Indigo,
-            Self::Usb => Tone::Orange,
-            Self::Terminal => Tone::Green,
-            Self::System => Tone::Gray,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,6 +147,12 @@ pub struct State {
     pub login_error: Option<String>,
     pub login_notice: Option<String>,
 
+    // First-visit password setup
+    pub setup_password: TextEdit,
+    pub setup_repeat: TextEdit,
+    pub setup_busy: bool,
+    pub setup_error: Option<String>,
+
     // Overview
     pub overview: Load<Overview>,
 
@@ -225,6 +221,10 @@ impl State {
             login_busy: false,
             login_error: None,
             login_notice: None,
+            setup_password: TextEdit::default().secure(),
+            setup_repeat: TextEdit::default().secure(),
+            setup_busy: false,
+            setup_error: None,
             overview: Load::new(),
             network: Load::new(),
             scan: None,
@@ -296,6 +296,25 @@ impl State {
                     }
                     Err(e) => {
                         self.login_error = Some(e.text());
+                    }
+                }
+            }
+            Reply::Setup { conflict, result } => {
+                self.setup_busy = false;
+                match result {
+                    Ok(()) => {
+                        self.configured = true;
+                        self.authenticated = true;
+                        self.setup_error = None;
+                        self.setup_password = TextEdit::default().secure();
+                        self.setup_repeat = TextEdit::default().secure();
+                        self.on_signed_in(tx);
+                    }
+                    Err(e) => {
+                        self.setup_error = Some(e.text());
+                        if conflict {
+                            request_session(self);
+                        }
                     }
                 }
             }
@@ -431,6 +450,10 @@ impl State {
         self.login_error = None;
         self.login_busy = false;
         self.password = TextEdit::default().secure();
+        self.setup_password = TextEdit::default().secure();
+        self.setup_repeat = TextEdit::default().secure();
+        self.setup_busy = false;
+        self.setup_error = None;
         self.page = Page::Overview;
         self.overview = Load::new();
         self.network = Load::new();
@@ -565,6 +588,29 @@ pub fn login_attempt(s: &mut State, _tx: &mut Tx) {
     s.login_error = None;
     s.login_notice = None;
     send_tracked(s, Request::new(RequestKind::Login { password: pw }));
+}
+
+/// Enter in the first setup field moves focus to the second.
+pub fn setup_focus_repeat(_s: &mut State, tx: &mut Tx) {
+    tx.focus("setup-repeat", true);
+}
+
+pub fn setup_attempt(s: &mut State, _tx: &mut Tx) {
+    if s.setup_busy {
+        return;
+    }
+    let pw = s.setup_password.text.clone();
+    if pw.chars().count() < 10 {
+        s.setup_error = Some("Use at least 10 characters.".to_string());
+        return;
+    }
+    if pw != s.setup_repeat.text {
+        s.setup_error = Some("The passwords do not match.".to_string());
+        return;
+    }
+    s.setup_busy = true;
+    s.setup_error = None;
+    send_tracked(s, Request::new(RequestKind::Setup { password: pw }));
 }
 
 pub fn logout(s: &mut State, _tx: &mut Tx) {
@@ -833,32 +879,15 @@ fn dispatch(req: Request, handle: Option<AppHandle<State>>) {
 
 // ---------------------------------------------------------------- shell
 
-fn brand(p: &Palette, compact: bool) -> El {
-    let size = if compact { 32.0 } else { 40.0 };
-    let logo = el()
-        .size(size, size)
-        .radius(size * 0.3)
-        .center()
-        .gradient(p.accent_top, p.accent_bottom)
-        .shadow(5.0, 14.0, solid(0x000000).alpha(0.18))
-        .a11y_hidden()
-        .child(icon(ICON_PI, (size * 0.5).round(), solid(0xFFFFFF)));
-    row()
-        .items_center()
-        .gap(if compact { 8.0 } else { 10.0 })
-        .child(logo)
-        .child(
-            col().gap(1.0).items_start()
-                .child(text("Nyx-Pi").font(font(if compact { 15.0 } else { 17.0 }, 700.0).tracking(-0.3)).color(p.text))
-                .child(body(if compact { "Manager" } else { "Pi manager" }, if compact { 10.0 } else { 11.0 }, p.text_secondary)),
-        )
+fn brand(p: &Palette) -> El {
+    text("Nyx-Pi").font(font(TEXT_TITLE, 700.0).tracking(-0.3)).color(p.text)
 }
 
-fn theme_segment_active(p: &Palette, active: ThemeChoice) -> El {
-    let mut seg = row().w_full().gap(2.0).padding(3.0).radius(12.0).fill(p.segment_track);
+pub(crate) fn theme_segment_active(p: &Palette, active: ThemeChoice) -> El {
+    let mut seg = row().w_full().gap(2.0).padding(2.0).radius(10.0).fill(p.segment_track);
     for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Auto] {
         let on = choice == active;
-        let mut item = row()
+        let item = row()
             .key(format!("theme-{}", choice.key()))
             .role("button")
             .label(format!("{} theme", choice.label()))
@@ -866,28 +895,24 @@ fn theme_segment_active(p: &Palette, active: ThemeChoice) -> El {
             .press_on_return()
             .hit()
             .grow(1.0)
-            .h(32.0)
-            .radius(9.0)
-            .gap(5.0)
+            .h(28.0)
+            .radius(8.0)
+            .gap(4.0)
             .items_center()
             .justify_center()
             .fill(if on { p.segment_active } else { Color::TRANSPARENT })
-            .hover_fill(if on { p.segment_active } else { p.nav_hover })
+            .hover_fill(if on { p.segment_active } else { p.row_hover })
             .on_press(move |s: &mut State, tx: &mut Tx| set_theme(s, choice, tx));
-        if on {
-            item = item.shadow(1.0, 4.0, p.card_shadow);
-        }
         let fg = if on { p.text } else { p.text_secondary };
-        item = item.child(icon(choice.icon(), 11.0, fg)).child(strong(choice.label(), 11.0, fg));
-        seg = seg.child(item);
+        seg = seg.child(item.child(icon(choice.icon(), 10.0, fg)).child(txt(choice.label(), TEXT_META, if on { 700.0 } else { 400.0 }, fg)));
     }
     seg
 }
 
-fn accent_picker(p: &Palette, compact: bool) -> El {
+pub(crate) fn accent_picker(p: &Palette, compact: bool) -> El {
     let mut dots = row().items_center().gap(if compact { 1.0 } else { 4.0 });
-    let outer = if compact { 25.0 } else { 30.0 };
-    let inner = if compact { 13.0 } else { 16.0 };
+    let outer = if compact { 25.0 } else { 28.0 };
+    let inner = if compact { 13.0 } else { 14.0 };
     for accent in Accent::ALL {
         let on = accent == p.accent;
         let b = el()
@@ -910,11 +935,11 @@ fn accent_picker(p: &Palette, compact: bool) -> El {
 }
 
 fn sidebar(s: &State, p: &Palette, _w: f32, h: f32) -> El {
-    let mut nav_col = col().w_full().gap(3.0);
+    let mut nav_col = col().w_full().gap(2.0);
     for page in Page::ALL {
         let active = s.page == page;
-        let fg = if active { p.on_accent } else { p.text };
-        let mut item = row()
+        let fg = if active { p.text } else { p.text_secondary };
+        let item = row()
             .key(format!("nav-{}", page.key()))
             .role("button")
             .label(page.title())
@@ -922,109 +947,61 @@ fn sidebar(s: &State, p: &Palette, _w: f32, h: f32) -> El {
             .press_on_return()
             .hit()
             .w_full()
-            .h(42.0)
+            .h(38.0)
             .px(10.0)
             .gap(10.0)
             .items_center()
-            .radius(12.0)
-            .fill(Color::TRANSPARENT)
-            .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx));
-        if active {
-            item = item.gradient(p.accent_top, p.accent_bottom).hover_fill(p.accent_bottom).shadow(5.0, 14.0, p.card_shadow);
-        } else {
-            item = item.hover_fill(p.nav_hover);
-        }
-        let (bg, fg_icon) = p.tile(page.tone());
-        let _ = bg;
-        let icon_el = if active {
-            el().size(26.0, 26.0).radius(8.0).center().fill(Color::WHITE.alpha(0.18)).child(icon(page.icon(), 13.0, p.on_accent))
-        } else {
-            el().size(26.0, 26.0).radius(8.0).center().fill(bg).child(icon(page.icon(), 13.0, fg_icon))
-        };
-        item = item.child(icon_el).child(text(page.title().to_string()).font(font(13.0, if active { 700.0 } else { 400.0 })).color(fg));
+            .radius(10.0)
+            .fill(if active { p.neutral_soft } else { Color::TRANSPARENT })
+            .hover_fill(if active { p.neutral_soft } else { p.row_hover })
+            .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx))
+            .child(icon(page.icon(), 14.0, fg))
+            .child(txt(page.title().to_string(), TEXT_BODY, if active { 700.0 } else { 400.0 }, fg));
         nav_col = nav_col.child(item);
     }
 
     let mut side = col()
         .key("sidebar")
-        .size(240.0, h - 28.0)
-        .padding(14.0)
-        .gap(4.0)
-        .radius(26.0)
-        .fill(p.glass)
-        .backdrop_blur(rune::BackdropBlur::new(if p.dark { 30.0 } else { 24.0 }).saturate(1.7))
-        .border_gradient(1.0, p.glass_border_top, p.glass_border_bottom)
-        .shadow(16.0, 36.0, p.card_shadow);
+        .size(196.0, h)
+        .padding(16.0)
+        .gap(2.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.divider);
     side = side
-        .child(el().px(4.0).pt(4.0).pb(14.0).child(brand(p, false)))
-        .child(el().px(8.0).pt(6.0).pb(6.0).child(text("MANAGE").font(bold(10.0).tracking(1.0)).color(p.text_secondary)))
+        .child(el().px(8.0).pt(6.0).pb(20.0).child(brand(p)))
         .child(nav_col)
-        .child(el().grow(1.0).min_h(8.0));
-
-    let theme_label = text("Appearance").font(bold(11.0)).color(p.text_secondary);
-    let accent_row = row().w_full().items_center().justify_between().px(2.0)
-        .child(text("Accent").font(regular(12.0)).color(p.text_secondary))
-        .child(accent_picker(p, false));
-    let device = s.overview.data.as_ref().map(|o| (o.device.display_name.clone(), o.device.model.clone()));
-    let device_row = match device {
-        Some((name, model)) => row().w_full().items_center().gap(9.0).padding(8.0).radius(14.0).fill(p.row_hover)
-            .child(icon_tile(ICON_PI, Tone::Gray, p, 32.0))
-            .child(col().grow(1.0).min_w(0.0).gap(1.0).items_start()
-                .child(strong(if name.is_empty() { "Nyx-Pi".to_string() } else { name }, 12.0, p.text).truncate())
-                .child(body(model, 10.5, p.text_secondary).truncate())),
-        None => row().w_full().items_center().gap(9.0).padding(8.0).radius(14.0).fill(p.row_hover)
-            .child(icon_tile(ICON_PI, Tone::Gray, p, 32.0))
-            .child(col().grow(1.0).min_w(0.0).gap(1.0).items_start()
-                .child(strong("Nyx-Pi", 12.0, p.text))
-                .child(body("Raspberry Pi", 10.5, p.text_secondary))),
-    };
-    side = side
-        .child(el().w_full().h(1.0).fill(p.divider).my(8.0))
-        .child(theme_label)
-        .child(el().h(5.0))
-        .child(theme_segment_active(p, s.theme))
-        .child(el().h(6.0))
-        .child(accent_row)
-        .child(el().h(8.0))
-        .child(device_row)
-        .child(el().h(8.0))
-        .child(button(p, "sign-out", "Sign out", BtnKind::Secondary, Some(ICON_SIGNOUT)).w_full().on_press(logout));
+        .child(el().grow(1.0).min_h(8.0))
+        .child(el().px(2.0).pb(8.0).child(theme_segment_active(p, s.theme)))
+        .child(button(p, "sign-out", "Sign out", BtnKind::Ghost, Some(ICON_SIGNOUT)).w_full().on_press(logout));
     side
 }
 
 fn compact_top(s: &State, p: &Palette) -> El {
-    let bar = row()
+    row()
         .w_full()
         .items_center()
-        .gap(6.0)
-        .padding(8.0)
-        .radius(20.0)
-        .fill(p.glass)
-        .backdrop_blur(rune::BackdropBlur::new(22.0).saturate(1.7))
-        .border_gradient(1.0, p.glass_border_top, p.glass_border_bottom)
-        .shadow(10.0, 24.0, p.card_shadow);
-    let mut bar = bar.child(brand(p, true)).child(el().grow(1.0)).child(accent_picker(p, true));
-    bar = bar
-        .child(icon_button(p, "theme-cycle", s.theme.icon(), &format!("Theme: {}. Switch theme", s.theme.label()), 38.0).on_press(cycle_theme))
-        .child(icon_button(p, "sign-out-compact", ICON_SIGNOUT, "Sign out", 38.0).on_press(logout));
-    bar
+        .gap(8.0)
+        .px(16.0)
+        .py(8.0)
+        .fill(p.bg)
+        .child(text(s.page.title().to_string()).font(font(TEXT_TITLE, 700.0).tracking(-0.2)).color(p.text))
+        .child(el().grow(1.0))
+        .child(icon_button(p, "theme-cycle", s.theme.icon(), &format!("Theme: {}. Switch theme", s.theme.label()), 36.0).on_press(cycle_theme))
 }
 
 fn compact_nav(s: &State, p: &Palette) -> El {
     let mut bar = row()
         .key("compact-nav")
         .w_full()
-        .gap(2.0)
-        .padding(5.0)
-        .radius(22.0)
-        .fill(p.glass_strong)
-        .backdrop_blur(rune::BackdropBlur::new(24.0).saturate(1.7))
-        .border_gradient(1.0, p.glass_border_top, p.glass_border_bottom)
-        .shadow(12.0, 28.0, p.card_shadow);
+        .gap(0.0)
+        .px(8.0)
+        .pt(4.0)
+        .pb(6.0)
+        .fill(p.bg)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.divider);
     for page in Page::ALL {
         let active = s.page == page;
-        let fg = if active { p.on_accent } else { p.text_secondary };
-        let mut item = col()
+        let fg = if active { p.text } else { p.text_secondary };
+        let item = col()
             .key(format!("nav-{}", page.key()))
             .role("button")
             .label(page.title())
@@ -1033,20 +1010,16 @@ fn compact_nav(s: &State, p: &Palette) -> El {
             .hit()
             .grow(1.0)
             .flex_basis(0.0)
-            .h(50.0)
-            .gap(2.0)
+            .h(48.0)
+            .gap(3.0)
             .items_center()
             .justify_center()
-            .radius(16.0)
-            .fill(Color::TRANSPARENT)
+            .radius(10.0)
+            .fill(if active { p.neutral_soft } else { Color::TRANSPARENT })
+            .hover_fill(if active { p.neutral_soft } else { p.row_hover })
             .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx))
             .child(icon(page.icon(), 16.0, fg))
-            .child(text(page.title().to_string()).font(font(9.5, if active { 700.0 } else { 400.0 })).color(fg));
-        if active {
-            item = item.gradient(p.accent_top, p.accent_bottom).hover_fill(p.accent_bottom);
-        } else {
-            item = item.hover_fill(p.nav_hover);
-        }
+            .child(txt(page.title().to_string(), TEXT_META, if active { 700.0 } else { 400.0 }, fg));
         bar = bar.child(item);
     }
     bar
@@ -1067,7 +1040,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = el().key("root").size(w, h).fill(p.bg).child(backdrop(&p, w, h));
 
     if s.session_phase == SessionPhase::Checking {
-        root = root.child(pages::login::checking_view(&p, w, h, narrow));
+        root = root.child(pages::login::checking_view(&p, w, h, narrow, s.theme));
         return root;
     }
     if !s.authenticated {
@@ -1085,19 +1058,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     if narrow {
-        let top = el().absolute(0.0, 0.0).w_full().px(10.0).pt(8.0).child(compact_top(s, &p));
+        let top = el().absolute(0.0, 0.0).w_full().h(52.0).child(compact_top(s, &p));
         let bottom = el().absolute(0.0, 0.0).w_full().h_full().child(
-            el().absolute(0.0, h - 72.0).w_full().px(10.0).pb(8.0).child(compact_nav(s, &p)),
+            el().absolute(0.0, h - 62.0).w_full().child(compact_nav(s, &p)),
         );
         let scroller = col()
             .key(format!("page-scroll-{}", s.page.key()))
             .absolute(0.0, 0.0)
             .size(w, h)
-            .pt(58.0)
-            .pb(80.0)
+            .pt(52.0)
+            .pb(62.0)
             .items_center()
             .scroll(ScrollSpec::default())
-            .child(col().key("page-content").w_full().padding(12.0).pb(18.0).child(out.body));
+            .child(col().key("page-content").w_full().padding(16.0).pb(20.0).child(out.body));
         root = root.child(scroller).child(top).child(bottom);
     } else {
         let inner = col()
@@ -1108,9 +1081,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(0.0)
             .items_center()
             .scroll(ScrollSpec::default())
-            .child(col().key("page-content").w_full().max_w(CONTENT_MAX).padding(28.0).pb(30.0).child(out.body));
+            .child(col().key("page-content").w_full().max_w(CONTENT_MAX).padding(32.0).pb(36.0).child(out.body));
         let shell = row().key("shell").size(w, h).gap(0.0)
-            .child(el().padding(14.0).child(sidebar(s, &p, w, h)))
+            .child(sidebar(s, &p, w, h))
             .child(inner);
         root = root.child(shell);
     }

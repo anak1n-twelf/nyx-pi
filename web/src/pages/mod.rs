@@ -43,29 +43,6 @@ pub fn modal_layer(p: &Palette, card: El, dismiss: fn(&mut State)) -> El {
 }
 
 /// Shared style for modal cards.
-pub fn modal_card(p: &Palette, key: &str, title: &str) -> El {
-    let _ = (key, title);
-    crate::ui::glass_strong(p, 24.0).padding(22.0).gap(0.0)
-}
-
 pub fn dialog_shell(p: &Palette, key: &str, title: &str) -> El {
-    crate::ui::glass_strong(p, 24.0).key(key).role("dialog").label(title.to_string()).padding(22.0).gap(0.0)
-}
-
-pub fn icon_button_el(p: &Palette, key: &str, glyph: &str, label: &str, tone: Tone) -> El {
-    let (bg, fg) = p.tile(tone);
-    el()
-        .key(key)
-        .role("button")
-        .label(label.to_string())
-        .help(label.to_string())
-        .focusable(true)
-        .press_on_return()
-        .hit()
-        .size(34.0, 34.0)
-        .radius(10.0)
-        .center()
-        .fill(bg)
-        .hover_fill(p.nav_hover)
-        .child(crate::ui::icon(glyph, 13.0, fg))
+    crate::ui::glass_strong(p, 14.0).key(key).role("dialog").label(title.to_string()).padding(22.0).gap(0.0)
 }

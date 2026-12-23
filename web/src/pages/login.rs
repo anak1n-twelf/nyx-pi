@@ -1,108 +1,113 @@
-//! Login: password only. Shows the setup sentence while the Pi has no password yet.
+//! Login and first-visit password setup.
 
-use rune::{El, col, el, row, text, text_input};
+use rune::{El, col, el, text_input};
 
 use crate::app::{self, SessionPhase, State};
 use crate::theme::*;
 use crate::ui::*;
 
 fn login_card(p: &Palette, narrow: bool, w: f32) -> El {
-    glass_strong(p, 28.0)
+    glass_strong(p, 14.0)
         .key("login-card")
-        .w(430.0)
-        .max_w((w - 28.0).max(240.0))
-        .padding(if narrow { 22.0 } else { 28.0 })
+        .w(380.0)
+        .max_w((w - 32.0).max(240.0))
+        .padding(if narrow { 20.0 } else { 28.0 })
         .gap(0.0)
 }
 
-fn brand_block(p: &Palette) -> El {
-    let logo = el()
-        .size(46.0, 46.0)
-        .radius(14.0)
-        .center()
-        .gradient(p.accent_top, p.accent_bottom)
-        .shadow(6.0, 16.0, solid(0x000000).alpha(0.18))
-        .a11y_hidden()
-        .child(icon(ICON_PI, 23.0, solid(0xFFFFFF)));
-    row()
-        .items_center()
-        .gap(12.0)
-        .child(logo)
-        .child(
-            col().gap(2.0).items_start()
-                .child(text("Nyx-Pi").font(font(22.0, 700.0).tracking(-0.5)).color(p.text))
-                .child(body("Raspberry Pi manager", 12.0, p.text_secondary)),
-        )
-}
-
-fn stage(p: &Palette, w: f32, h: f32, card: El, footer: &str) -> El {
+fn stage(p: &Palette, w: f32, h: f32, card: El, theme: ThemeChoice) -> El {
     col()
         .key("login")
         .size(w, h)
         .center()
-        .padding(14.0)
-        .gap(14.0)
+        .padding(16.0)
+        .gap(0.0)
         .child(card)
-        .child(body(footer.to_string(), 11.0, p.text_secondary))
+        .child(el().h(18.0))
+        .child(el().w(200.0).child(app::theme_segment_active(p, theme)))
 }
 
 /// Shown while the first `GET /api/session` is in flight.
-pub fn checking_view(p: &Palette, w: f32, h: f32, _narrow: bool) -> El {
-    let card = login_card(p, true, w).child(
-        row()
-            .items_center()
-            .gap(12.0)
-            .child(icon_tile(ICON_PI, Tone::Blue, p, 42.0))
-            .child(
-                col().gap(3.0).items_start()
-                    .child(strong("Nyx-Pi", 18.0, p.text))
-                    .child(body("Connecting to the Pi…", 12.5, p.text_secondary)),
-            ),
-    );
-    stage(p, w, h, card, "Checking the session")
+pub fn checking_view(p: &Palette, w: f32, h: f32, _narrow: bool, theme: ThemeChoice) -> El {
+    let card = login_card(p, true, w)
+        .child(strong("Nyx-Pi", TEXT_LARGE, p.text))
+        .child(el().h(6.0))
+        .child(body("Connecting to the Pi…", TEXT_BODY, p.text_secondary));
+    stage(p, w, h, card, theme)
 }
 
 pub fn view(s: &State, p: &Palette, w: f32, h: f32, narrow: bool) -> El {
-    let mut card = login_card(p, narrow, w).child(brand_block(p)).child(el().h(22.0));
+    let mut card = login_card(p, narrow, w);
 
     if s.session_phase == SessionPhase::Error {
         card = card
-            .child(strong("Cannot reach the Pi", 16.0, p.text))
+            .child(strong("Cannot reach the Pi", TEXT_TITLE, p.text))
             .child(el().h(6.0))
-            .child(body("The manager could not check your session.", 12.5, p.text_secondary).wrap())
+            .child(body("The manager could not check your session.", TEXT_BODY, p.text_secondary).wrap())
             .child(el().h(12.0))
             .child(banner(p, BannerKind::Danger, &s.session_error))
             .child(el().h(16.0))
             .child(button(p, "session-retry", "Try again", BtnKind::Secondary, Some(ICON_REFRESH)).w_full().on_press(app::check_session));
-        return stage(p, w, h, card, "Nyx-Pi manager");
+        return stage(p, w, h, card, s.theme);
     }
 
     if !s.configured {
         card = card
-            .child(strong("No password set yet", 16.0, p.text))
-            .child(el().h(10.0))
+            .child(strong("Choose a password", TEXT_LARGE, p.text))
+            .child(el().h(6.0))
+            .child(body("This is your first visit. The password you choose will be needed from now on.", TEXT_BODY, p.text_secondary).wrap());
+        if let Some(err) = &s.setup_error {
+            card = card.child(el().h(12.0)).child(banner(p, BannerKind::Danger, err));
+        }
+        card = card
+            .child(el().h(16.0))
+            .child(field_label(p, "New password"))
+            .child(el().h(6.0))
             .child(
-                row()
-                    .w_full()
-                    .items_start()
-                    .gap(10.0)
-                    .padding(13.0)
-                    .radius(14.0)
-                    .fill(p.warn_soft)
-                    .child(el().mt(1.0).child(icon(ICON_LOCK, 14.0, p.warn_text)))
-                    .child(txt("no password set yet, run nyx-server --set-password on the Pi", 12.5, 700.0, p.warn_text).wrap().grow(1.0)),
+                input_style(
+                    text_input(&s.setup_password, regular(TEXT_BODY))
+                        .key("setup-password")
+                        .label("New password")
+                        .placeholder("New password", p.text_muted)
+                        .autofocus()
+                        .on_edit(|st: &mut State| &mut st.setup_password)
+                        .on_submit(app::setup_focus_repeat),
+                    p,
+                )
+                .w_full(),
             )
+            .child(el().h(6.0))
+            .child(body("10 characters or more", TEXT_META, p.text_muted))
             .child(el().h(12.0))
-            .child(body("Set a password on the Pi, then check again.", 12.5, p.text_secondary).wrap())
-            .child(el().h(18.0))
-            .child(button(p, "session-check-again", "Check again", BtnKind::Secondary, Some(ICON_REFRESH)).w_full().on_press(app::check_session));
-        return stage(p, w, h, card, "Nyx-Pi manager");
+            .child(field_label(p, "Repeat password"))
+            .child(el().h(6.0))
+            .child(
+                input_style(
+                    text_input(&s.setup_repeat, regular(TEXT_BODY))
+                        .key("setup-repeat")
+                        .label("Repeat password")
+                        .placeholder("Repeat password", p.text_muted)
+                        .on_edit(|st: &mut State| &mut st.setup_repeat)
+                        .on_submit(app::setup_attempt),
+                    p,
+                )
+                .w_full(),
+            )
+            .child(el().h(16.0))
+            .child(
+                button(p, "setup-submit", if s.setup_busy { "Saving…" } else { "Save and enter" }, BtnKind::Primary, Some(ICON_LOCK))
+                    .w_full()
+                    .h(44.0)
+                    .disabled(s.setup_busy)
+                    .on_press(app::setup_attempt),
+            );
+        return stage(p, w, h, card, s.theme);
     }
 
     card = card
-        .child(strong("Sign in", 18.0, p.text))
-        .child(el().h(4.0))
-        .child(body("Enter the password to manage this Pi.", 12.5, p.text_secondary).wrap());
+        .child(strong("Nyx-Pi", TEXT_LARGE, p.text))
+        .child(el().h(16.0))
+        .child(field_label(p, "Password"));
     if let Some(notice) = &s.login_notice {
         card = card.child(el().h(12.0)).child(banner(p, BannerKind::Info, notice));
     }
@@ -110,12 +115,10 @@ pub fn view(s: &State, p: &Palette, w: f32, h: f32, narrow: bool) -> El {
         card = card.child(el().h(12.0)).child(banner(p, BannerKind::Danger, err));
     }
     card = card
-        .child(el().h(14.0))
-        .child(field_label(p, "Password"))
         .child(el().h(6.0))
         .child(
             input_style(
-                text_input(&s.password, regular(14.0))
+                text_input(&s.password, regular(TEXT_BODY))
                     .key("login-password")
                     .label("Password")
                     .placeholder("Password", p.text_muted)
@@ -130,12 +133,12 @@ pub fn view(s: &State, p: &Palette, w: f32, h: f32, narrow: bool) -> El {
         .child(
             button(p, "login-submit", if s.login_busy { "Signing in…" } else { "Sign in" }, BtnKind::Primary, Some(ICON_LOCK))
                 .w_full()
-                .h(46.0)
+                .h(44.0)
                 .disabled(s.login_busy)
                 .on_press(app::login_attempt),
         )
         .child(el().h(12.0))
-        .child(body("Use the password set with nyx-server --set-password. It stays on the Pi.", 11.0, p.text_secondary).wrap());
+        .child(body("The password stays on the Pi.", TEXT_META, p.text_secondary).wrap());
 
-    stage(p, w, h, card, "Nyx-Pi manager")
+    stage(p, w, h, card, s.theme)
 }

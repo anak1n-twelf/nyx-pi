@@ -20,6 +20,12 @@ pub fn solid(hex: u32) -> Color {
     rgba(hex, 1.0)
 }
 
+/// The four type sizes the app uses.
+pub const TEXT_META: f32 = 11.0;
+pub const TEXT_BODY: f32 = 13.0;
+pub const TEXT_TITLE: f32 = 16.0;
+pub const TEXT_LARGE: f32 = 22.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThemeChoice {
     Light,
@@ -138,39 +144,30 @@ pub const ICON_USB: &str = "\u{f287}";
 pub const ICON_SIGNOUT: &str = "\u{f08b}";
 #[allow(dead_code)]
 pub const ICON_SIGN_OUT: &str = ICON_SIGNOUT;
-#[allow(dead_code)]
 pub const ICON_PLUS: &str = "\u{f067}";
 pub const ICON_REFRESH: &str = "\u{f021}";
 pub const ICON_LOCK: &str = "\u{f023}";
 pub const ICON_SHIELD: &str = "\u{f132}";
-pub const ICON_POWER: &str = "\u{f011}";
 pub const ICON_GEAR: &str = "\u{f013}";
 pub const ICON_SUN: &str = "\u{f185}";
 pub const ICON_MOON: &str = "\u{f186}";
 pub const ICON_AUTO: &str = "\u{f042}";
-pub const ICON_DOT: &str = "\u{f111}";
 pub const ICON_CHECK: &str = "\u{f00c}";
 pub const ICON_CLOSE: &str = "\u{f00d}";
 pub const ICON_WARN: &str = "\u{f071}";
 pub const ICON_INFO: &str = "\u{f129}";
 pub const ICON_CHEVRON_RIGHT: &str = "\u{f054}";
-pub const ICON_CHEVRON_DOWN: &str = "\u{f078}";
 pub const ICON_SEARCH: &str = "\u{f002}";
 pub const ICON_THERMO: &str = "\u{f2c9}";
-pub const ICON_CLOCK: &str = "\u{f017}";
 pub const ICON_BOLT: &str = "\u{f0e7}";
 pub const ICON_SIGNAL: &str = "\u{f012}";
-pub const ICON_GLOBE: &str = "\u{f0ac}";
 pub const ICON_GAUGE: &str = "\u{f0e4}";
-pub const ICON_LIST: &str = "\u{f03a}";
 pub const ICON_USER: &str = "\u{f007}";
 pub const ICON_KEY: &str = "\u{f084}";
 pub const ICON_PI: &str = "\u{f315}";
 pub const ICON_HDD: &str = "\u{f0a0}";
 pub const ICON_SERVER: &str = "\u{f233}";
-pub const ICON_DATABASE: &str = "\u{f1c0}";
 pub const ICON_PLUG: &str = "\u{f1e6}";
-pub const ICON_CALENDAR: &str = "\u{f073}";
 pub const ICON_SITEMAP: &str = "\u{f0e8}";
 
 pub const FONT_FAMILY: &str = "OpenMono";
@@ -196,16 +193,6 @@ pub fn icon_font(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0).family(Family::Named(ICON_FAMILY))
 }
 
-#[derive(Clone, Copy)]
-pub enum Tone {
-    Blue,
-    Indigo,
-    Teal,
-    Orange,
-    Gray,
-    Green,
-}
-
 pub struct Palette {
     pub dark: bool,
     pub accent: Accent,
@@ -213,19 +200,10 @@ pub struct Palette {
     pub text_secondary: Color,
     pub text_muted: Color,
     pub bg: Color,
-    pub bg_top: Color,
-    pub bg_bottom: Color,
-    pub blob_blue: Color,
-    pub blob_violet: Color,
-    pub blob_green: Color,
-    pub blob_amber: Color,
-    pub glass: Color,
-    pub glass_strong: Color,
-    pub glass_border_top: Color,
-    pub glass_border_bottom: Color,
+    pub surface: Color,
+    pub surface_strong: Color,
+    pub border: Color,
     pub divider: Color,
-    pub card_shadow: Color,
-    pub nav_hover: Color,
     pub row_hover: Color,
     pub input_fill: Color,
     pub input_border: Color,
@@ -253,6 +231,7 @@ pub struct Palette {
     pub badge_fill: Color,
     pub terminal_bg: Color,
     pub terminal_text: Color,
+    pub focus: Color,
 }
 
 impl Palette {
@@ -261,85 +240,73 @@ impl Palette {
             Self {
                 dark,
                 accent,
-                text: solid(0xF2F5FC),
-                text_secondary: solid(0xB8C2D6),
-                text_muted: solid(0x96A2BA),
-                bg: solid(0x080C17),
-                bg_top: solid(0x0C1324),
-                bg_bottom: solid(0x070B14),
-                blob_blue: rgba(0x2F7DFF, 0.34),
-                blob_violet: rgba(0x7C5CFF, 0.26),
-                blob_green: rgba(0x2FBF7A, 0.16),
-                blob_amber: rgba(0xFF9A3C, 0.14),
-                glass: rgba(0x16203A, 0.60),
-                glass_strong: rgba(0x1C2846, 0.76),
-                glass_border_top: rgba(0xFFFFFF, 0.16),
-                glass_border_bottom: rgba(0xFFFFFF, 0.05),
-                divider: rgba(0xFFFFFF, 0.09),
-                card_shadow: rgba(0x000000, 0.42),
-                nav_hover: rgba(0xFFFFFF, 0.07),
+                text: solid(0xF2F2F3),
+                text_secondary: solid(0xB4B5B9),
+                text_muted: solid(0x8E9095),
+                bg: solid(0x0B0B0C),
+                surface: rgba(0xFFFFFF, 0.04),
+                surface_strong: rgba(0xFFFFFF, 0.07),
+                border: rgba(0xFFFFFF, 0.12),
+                divider: rgba(0xFFFFFF, 0.08),
                 row_hover: rgba(0xFFFFFF, 0.05),
-                input_fill: rgba(0x070B15, 0.60),
-                input_border: rgba(0xFFFFFF, 0.16),
+                input_fill: rgba(0xFFFFFF, 0.05),
+                input_border: rgba(0xFFFFFF, 0.14),
                 accent_top: accent.fill_top(),
                 accent_bottom: accent.fill_bottom(),
                 accent_text: match accent {
-                    Accent::Blue => solid(0x7DB9FF),
-                    Accent::Violet => solid(0xB4A7FF),
-                    Accent::Green => solid(0x6FE39D),
-                    Accent::Amber => solid(0xF6BD62),
+                    Accent::Blue => solid(0x8FC0FF),
+                    Accent::Violet => solid(0xBFAFFF),
+                    Accent::Green => solid(0x7FE3A5),
+                    Accent::Amber => solid(0xF3C173),
                 },
                 accent_soft: match accent {
-                    Accent::Blue => rgba(0x4D9BFF, 0.20),
-                    Accent::Violet => rgba(0x9787FF, 0.22),
-                    Accent::Green => rgba(0x4ADE80, 0.18),
-                    Accent::Amber => rgba(0xF5A623, 0.20),
+                    Accent::Blue => rgba(0x4D9BFF, 0.14),
+                    Accent::Violet => rgba(0x9787FF, 0.14),
+                    Accent::Green => rgba(0x4ADE80, 0.12),
+                    Accent::Amber => rgba(0xF5A623, 0.14),
                 },
                 on_accent: solid(0xFFFFFF),
                 danger: solid(0xB3261E),
                 danger_text: solid(0xFF9A90),
-                danger_soft: rgba(0xFF6B6B, 0.16),
-                warn_text: solid(0xF6C16A),
-                warn_soft: rgba(0xF5A623, 0.16),
-                ok_text: solid(0x67E391),
+                danger_soft: rgba(0xFF6B6B, 0.14),
+                warn_text: solid(0xF0B45C),
+                warn_soft: rgba(0xF5A623, 0.12),
+                ok_text: solid(0x7BDDA0),
                 ok_dot: solid(0x4ADE80),
                 warn_dot: solid(0xF5B041),
                 danger_dot: solid(0xFF7B72),
-                neutral_dot: solid(0x8E9AB3),
-                neutral_soft: rgba(0xFFFFFF, 0.08),
-                segment_track: rgba(0xFFFFFF, 0.07),
-                segment_active: rgba(0xFFFFFF, 0.16),
-                modal_backdrop: rgba(0x02040A, 0.58),
-                disabled_text: rgba(0xFFFFFF, 0.36),
-                disabled_fill: rgba(0xFFFFFF, 0.08),
-                badge_fill: rgba(0xFFFFFF, 0.09),
-                terminal_bg: solid(0x05080F),
-                terminal_text: solid(0xCFE3FF),
+                neutral_dot: solid(0x9096A2),
+                neutral_soft: rgba(0xFFFFFF, 0.06),
+                segment_track: rgba(0xFFFFFF, 0.06),
+                segment_active: rgba(0xFFFFFF, 0.12),
+                modal_backdrop: rgba(0x000000, 0.50),
+                disabled_text: rgba(0xFFFFFF, 0.32),
+                disabled_fill: rgba(0xFFFFFF, 0.06),
+                badge_fill: rgba(0xFFFFFF, 0.07),
+                terminal_bg: solid(0x08090B),
+                terminal_text: solid(0xDCE3EE),
+                focus: match accent {
+                    Accent::Blue => solid(0x8FC0FF),
+                    Accent::Violet => solid(0xBFAFFF),
+                    Accent::Green => solid(0x7FE3A5),
+                    Accent::Amber => solid(0xF3C173),
+                },
             }
         } else {
             Self {
                 dark,
                 accent,
-                text: solid(0x101114),
-                text_secondary: solid(0x4A4E5C),
-                text_muted: solid(0x5A6070),
-                bg: solid(0xE9ECF1),
-                bg_top: solid(0xEEF1F6),
-                bg_bottom: solid(0xE2E6EE),
-                blob_blue: rgba(0x0A84FF, 0.36),
-                blob_violet: rgba(0x5E5CE6, 0.30),
-                blob_green: rgba(0x30B058, 0.24),
-                blob_amber: rgba(0xFF9500, 0.22),
-                glass: rgba(0xFFFFFF, 0.48),
-                glass_strong: rgba(0xFFFFFF, 0.68),
-                glass_border_top: rgba(0xFFFFFF, 0.86),
-                glass_border_bottom: rgba(0xFFFFFF, 0.34),
-                divider: rgba(0xFFFFFF, 0.60),
-                card_shadow: rgba(0x142032, 0.20),
-                nav_hover: rgba(0xFFFFFF, 0.48),
-                row_hover: rgba(0xFFFFFF, 0.32),
-                input_fill: rgba(0xFFFFFF, 0.70),
-                input_border: rgba(0xFFFFFF, 0.85),
+                text: solid(0x121316),
+                text_secondary: solid(0x55575E),
+                text_muted: solid(0x6B6D74),
+                bg: solid(0xF5F5F6),
+                surface: rgba(0xFFFFFF, 0.58),
+                surface_strong: rgba(0xFFFFFF, 0.82),
+                border: rgba(0x121316, 0.12),
+                divider: rgba(0x121316, 0.08),
+                row_hover: rgba(0x121316, 0.04),
+                input_fill: rgba(0xFFFFFF, 0.75),
+                input_border: rgba(0x121316, 0.16),
                 accent_top: accent.fill_top(),
                 accent_bottom: accent.fill_bottom(),
                 accent_text: match accent {
@@ -349,54 +316,37 @@ impl Palette {
                     Accent::Amber => solid(0x8A5000),
                 },
                 accent_soft: match accent {
-                    Accent::Blue => rgba(0x0A84FF, 0.15),
-                    Accent::Violet => rgba(0x6D5CE6, 0.15),
-                    Accent::Green => rgba(0x22A05C, 0.15),
-                    Accent::Amber => rgba(0xD98A0B, 0.18),
+                    Accent::Blue => rgba(0x0A84FF, 0.10),
+                    Accent::Violet => rgba(0x6D5CE6, 0.10),
+                    Accent::Green => rgba(0x22A05C, 0.10),
+                    Accent::Amber => rgba(0xD98A0B, 0.12),
                 },
                 on_accent: solid(0xFFFFFF),
                 danger: solid(0xB3261E),
                 danger_text: solid(0xA61E14),
-                danger_soft: rgba(0xD93025, 0.12),
+                danger_soft: rgba(0xD93025, 0.10),
                 warn_text: solid(0x8A4B00),
-                warn_soft: rgba(0xF59E0B, 0.16),
-                ok_text: solid(0x116434),
+                warn_soft: rgba(0xD97706, 0.12),
+                ok_text: solid(0x146C3A),
                 ok_dot: solid(0x189A4C),
                 warn_dot: solid(0xD97706),
                 danger_dot: solid(0xD93025),
                 neutral_dot: solid(0x8A909C),
-                neutral_soft: rgba(0x46474D, 0.10),
-                segment_track: rgba(0x46474D, 0.11),
-                segment_active: rgba(0xFFFFFF, 0.90),
-                modal_backdrop: rgba(0x1E2430, 0.34),
-                disabled_text: rgba(0x101114, 0.38),
-                disabled_fill: rgba(0x101114, 0.08),
-                badge_fill: rgba(0x101114, 0.07),
-                terminal_bg: solid(0x0B1220),
-                terminal_text: solid(0xD8ECFF),
-            }
-        }
-    }
-
-    /// Soft tile background and icon colour for a decorative icon tile.
-    pub fn tile(&self, tone: Tone) -> (Color, Color) {
-        if self.dark {
-            match tone {
-                Tone::Blue => (rgba(0x3B8BFF, 0.20), solid(0x7DB9FF)),
-                Tone::Indigo => (rgba(0x8B7BFF, 0.20), solid(0xB4A7FF)),
-                Tone::Teal => (rgba(0x3CC5DD, 0.18), solid(0x6FD6E8)),
-                Tone::Orange => (rgba(0xFFA52E, 0.18), solid(0xF6BD62)),
-                Tone::Gray => (rgba(0xFFFFFF, 0.09), solid(0xB8C2D6)),
-                Tone::Green => (rgba(0x4ADE80, 0.18), solid(0x6FE39D)),
-            }
-        } else {
-            match tone {
-                Tone::Blue => (rgba(0x0A84FF, 0.15), solid(0x0A63C8)),
-                Tone::Indigo => (rgba(0x5E5CE6, 0.15), solid(0x5041C0)),
-                Tone::Teal => (rgba(0x30B0C7, 0.17), solid(0x11778C)),
-                Tone::Orange => (rgba(0xFF9500, 0.17), solid(0x9A5500)),
-                Tone::Gray => (rgba(0x46474D, 0.11), solid(0x3E414C)),
-                Tone::Green => (rgba(0x22A05C, 0.16), solid(0x136B3F)),
+                neutral_soft: rgba(0x121316, 0.05),
+                segment_track: rgba(0x121316, 0.06),
+                segment_active: rgba(0xFFFFFF, 0.95),
+                modal_backdrop: rgba(0x121316, 0.28),
+                disabled_text: rgba(0x121316, 0.36),
+                disabled_fill: rgba(0x121316, 0.06),
+                badge_fill: rgba(0x121316, 0.05),
+                terminal_bg: solid(0xFFFFFF),
+                terminal_text: solid(0x1D1E22),
+                focus: match accent {
+                    Accent::Blue => solid(0x0A5FC0),
+                    Accent::Violet => solid(0x5041C0),
+                    Accent::Green => solid(0x136B3F),
+                    Accent::Amber => solid(0x8A5000),
+                },
             }
         }
     }

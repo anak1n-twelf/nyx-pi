@@ -149,6 +149,7 @@ impl ApiError {
 pub enum RequestKind {
     Session,
     Login { password: String },
+    Setup { password: String },
     Logout,
     Overview,
     System,
@@ -187,6 +188,7 @@ impl Request {
         match self.kind {
             RequestKind::Session => "/api/session",
             RequestKind::Login { .. } => "/api/login",
+            RequestKind::Setup { .. } => "/api/setup",
             RequestKind::Logout => "/api/logout",
             RequestKind::Overview | RequestKind::System => "/api/overview",
             RequestKind::Network => "/api/network/status",
@@ -205,7 +207,7 @@ impl Request {
     /// JSON body for POST requests; `None` for GET.
     pub fn body(&self) -> Option<String> {
         match &self.kind {
-            RequestKind::Login { password } => Some(json_obj(&[("password", json_str(password))])),
+            RequestKind::Login { password } | RequestKind::Setup { password } => Some(json_obj(&[("password", json_str(password))])),
             RequestKind::NetworkConnect { ssid, password } => {
                 Some(json_obj(&[("ssid", json_str(ssid)), ("password", json_str(password))]))
             }
@@ -254,6 +256,7 @@ fn json_obj(entries: &[(&str, String)]) -> String {
 pub enum Reply {
     Session(Result<SessionInfo, ApiError>),
     Login(Result<(), ApiError>),
+    Setup { conflict: bool, result: Result<(), ApiError> },
     Logout,
     Overview(Result<Overview, ApiError>),
     System(Result<Overview, ApiError>),
@@ -481,6 +484,10 @@ pub fn parse_reply(kind: &RequestKind, status: u16, body: &str) -> Reply {
         } else {
             Err(error_text(status, body))
         }),
+        RequestKind::Setup { .. } => Reply::Setup {
+            conflict: status == 409,
+            result: if status == 200 { Ok(()) } else { Err(error_text(status, body)) },
+        },
         RequestKind::Logout => Reply::Logout,
         RequestKind::Overview => Reply::Overview(if (200..300).contains(&status) {
             rune::rune_json::parse_owned(body).map(|v| parse_overview(&v)).map_err(|_| ApiError::Message("The Pi sent an unexpected answer.".to_string()))
@@ -548,6 +555,7 @@ pub mod web {
         match kind {
             RequestKind::Session => Reply::Session(Err(err)),
             RequestKind::Login { .. } => Reply::Login(Err(err)),
+            RequestKind::Setup { .. } => Reply::Setup { conflict: false, result: Err(err) },
             RequestKind::Logout => Reply::Logout,
             RequestKind::Overview => Reply::Overview(Err(err)),
             RequestKind::System => Reply::System(Err(err)),

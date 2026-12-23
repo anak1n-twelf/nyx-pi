@@ -111,6 +111,7 @@ pub fn reply(req: &Request) -> Reply {
     match &req.kind {
         RequestKind::Session => Reply::Session(Ok(session())),
         RequestKind::Login { .. } => Reply::Login(Ok(())),
+        RequestKind::Setup { .. } => Reply::Setup { conflict: false, result: Ok(()) },
         RequestKind::Logout => Reply::Logout,
         RequestKind::Overview => Reply::Overview(Ok(overview())),
         RequestKind::System => Reply::System(Ok(overview())),

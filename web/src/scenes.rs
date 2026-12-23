@@ -218,8 +218,11 @@ fn login_429_light(s: &mut State) { let mut st = login_base(false); st.login_err
 fn login_429_dark(s: &mut State) { let mut st = login_base(true); st.login_error = Some("Too many attempts. Wait a minute and try again.".into()); *s = st; }
 fn login_notice_dark(s: &mut State) { let mut st = login_base(true); st.login_notice = Some("Your session ended. Sign in again.".into()); *s = st; }
 fn login_notice_light(s: &mut State) { let mut st = login_base(false); st.login_notice = Some("Your session ended. Sign in again.".into()); *s = st; }
-fn login_nopass_light(s: &mut State) { let mut st = login_base(false); st.configured = false; *s = st; }
-fn login_nopass_dark(s: &mut State) { let mut st = login_base(true); st.configured = false; *s = st; }
+fn login_setup_light(s: &mut State) { let mut st = login_base(false); st.configured = false; *s = st; }
+fn login_setup_dark(s: &mut State) { let mut st = login_base(true); st.configured = false; *s = st; }
+fn login_setup_error_light(s: &mut State) { let mut st = login_base(false); st.configured = false; st.setup_error = Some("Use at least 10 characters.".into()); *s = st; }
+fn login_setup_error_dark(s: &mut State) { let mut st = login_base(true); st.configured = false; st.setup_error = Some("The passwords do not match.".into()); *s = st; }
+fn login_setup_busy_dark(s: &mut State) { let mut st = login_base(true); st.configured = false; st.setup_busy = true; *s = st; }
 fn login_checking_light(s: &mut State) { let mut st = State::new(); st.session_phase = SessionPhase::Checking; st.theme = ThemeChoice::Light; *s = st; }
 fn login_checking_dark(s: &mut State) { let mut st = State::new(); st.session_phase = SessionPhase::Checking; st.theme = ThemeChoice::Dark; *s = st; }
 fn login_offline_light(s: &mut State) { let mut st = login_base(false); st.session_phase = SessionPhase::Error; st.session_error = ERR.into(); *s = st; }
@@ -306,8 +309,11 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("login-429-dark", login_429_dark),
     ("login-notice-light", login_notice_light),
     ("login-notice-dark", login_notice_dark),
-    ("login-nopass-light", login_nopass_light),
-    ("login-nopass-dark", login_nopass_dark),
+    ("login-setup-light", login_setup_light),
+    ("login-setup-dark", login_setup_dark),
+    ("login-setup-error-light", login_setup_error_light),
+    ("login-setup-error-dark", login_setup_error_dark),
+    ("login-setup-busy-dark", login_setup_busy_dark),
     ("login-checking-light", login_checking_light),
     ("login-checking-dark", login_checking_dark),
     ("login-offline-light", login_offline_light),

@@ -28,17 +28,14 @@ fn forget_dismiss(s: &mut State) {
 fn forget_dialog(p: &Palette, s: &State, narrow: bool, w: f32) -> El {
     let Some(d) = &s.bt_forget_target else { return el() };
     let name = if d.name.is_empty() { d.mac.clone() } else { d.name.clone() };
-    let head = row().w_full().items_start().gap(12.0)
-        .child(icon_tile(ICON_BLUETOOTH, Tone::Indigo, p, 40.0))
-        .child(col().grow(1.0).min_w(0.0).gap(4.0).items_start()
-            .child(strong("Forget this Bluetooth device?", if narrow { 16.0 } else { 17.0 }, p.text).wrap())
-            .child(body(format!("{name} · {}", d.mac), 12.0, p.text_secondary).wrap()));
     let mut card = dialog_shell(p, "forget-dialog", "Forget this Bluetooth device?")
-        .w(if narrow { w - 24.0 } else { 420.0 })
+        .w(if narrow { w - 24.0 } else { 400.0 })
         .max_w((w - 24.0).max(240.0))
-        .child(head)
+        .child(strong("Forget this Bluetooth device?", TEXT_TITLE, p.text).wrap())
+        .child(el().h(6.0))
+        .child(body(format!("{name} · {}", d.mac), TEXT_BODY, p.text_secondary).wrap())
         .child(el().h(14.0))
-        .child(body(format!("The Pi will remove {name} from its paired devices. To use it again, pair it from scratch."), 12.5, p.text_secondary).wrap());
+        .child(body(format!("The Pi will remove {name} from its paired devices. To use it again, pair it from scratch."), TEXT_BODY, p.text_secondary).wrap());
     if d.connected {
         card = card.child(el().h(12.0)).child(banner(p, BannerKind::Warn, "This device is connected. Forgetting it will disconnect it first."));
     }
@@ -57,9 +54,9 @@ fn action_buttons(p: &Palette, s: &State, d: &BtDevice, k: &str) -> El {
     let mut actions = row().items_center().gap(6.0).flex_wrap();
     if let Some((mac, action)) = &s.bt_action {
         if mac == &d.mac {
-            return row().items_center().gap(7.0).padding(9.0).radius(10.0).fill(p.accent_soft)
-                .child(dot(p.accent_text))
-                .child(strong(pending_label(action), 12.0, p.accent_text));
+            return row().items_center().gap(7.0)
+                .child(dot(p.neutral_dot))
+                .child(txt(pending_label(action), TEXT_META, 400.0, p.text_secondary));
         }
     }
     let mac = d.mac.clone();
@@ -74,14 +71,14 @@ fn action_buttons(p: &Palette, s: &State, d: &BtDevice, k: &str) -> El {
     } else if d.paired {
         let m = mac.clone();
         actions = actions
-            .child(button(p, &format!("bt-connect-{k}"), "Connect", BtnKind::SmallPrimary, None).disabled(busy_other).on_press(move |st: &mut State, tx: &mut Tx| app::bt_connect(st, m.clone(), tx)))
+            .child(button(p, &format!("bt-connect-{k}"), "Connect", BtnKind::SmallSecondary, None).disabled(busy_other).on_press(move |st: &mut State, tx: &mut Tx| app::bt_connect(st, m.clone(), tx)))
             .child(button(p, &format!("bt-forget-{k}"), "Forget", BtnKind::SmallDangerGhost, None).disabled(busy_other).on_press({
                 let dev = d.clone();
                 move |st: &mut State, tx: &mut Tx| app::bt_ask_forget(st, dev.clone(), tx)
             }));
     } else {
         actions = actions
-            .child(button(p, &format!("bt-pair-{k}"), "Pair", BtnKind::SmallSoft, Some(ICON_PLUS)).disabled(busy_other).on_press(move |st: &mut State, tx: &mut Tx| app::bt_pair(st, mac.clone(), tx)));
+            .child(button(p, &format!("bt-pair-{k}"), "Pair", BtnKind::SmallSecondary, Some(ICON_PLUS)).disabled(busy_other).on_press(move |st: &mut State, tx: &mut Tx| app::bt_pair(st, mac.clone(), tx)));
     }
     actions
 }
@@ -89,37 +86,26 @@ fn action_buttons(p: &Palette, s: &State, d: &BtDevice, k: &str) -> El {
 fn device_row(p: &Palette, s: &State, narrow: bool, d: &BtDevice, last: bool) -> El {
     let name = if d.name.is_empty() { d.mac.clone() } else { d.name.clone() };
     let k = mac_key(&d.mac);
-    let tone = if d.connected {
-        Tone::Green
+    let state = if d.connected {
+        ("Connected", p.ok_dot, p.ok_text)
     } else if d.paired {
-        Tone::Indigo
+        ("Paired", p.neutral_dot, p.text_secondary)
     } else {
-        Tone::Gray
+        ("Available", p.neutral_dot, p.text_secondary)
     };
-    let mut tags = row().items_center().gap(6.0).flex_wrap();
-    if d.connected {
-        tags = tags.child(badge(p, "Connected", BannerKind::Ok));
-    } else if d.paired {
-        tags = tags.child(badge(p, "Paired", BannerKind::Info));
-    } else {
-        tags = tags.child(badge(p, "Available", BannerKind::Info));
-    }
-    if d.trusted {
-        tags = tags.child(icon(ICON_SHIELD, 11.0, p.text_secondary));
-    }
-    let ident = col().grow(1.0).min_w(0.0).gap(4.0).items_start()
-        .child(row().w_full().items_center().gap(7.0).flex_wrap().child(strong(name, 13.5, p.text)).child(tags))
-        .child(body(format!("{} · {}", d.mac, if d.trusted { "Trusted" } else { "Not trusted" }), 11.5, p.text_secondary).wrap());
-    let tile = icon_tile(ICON_BLUETOOTH, tone, p, 36.0);
+    let ident = col().grow(1.0).min_w(0.0).gap(3.0).items_start()
+        .child(row().w_full().items_center().gap(8.0).flex_wrap()
+            .child(strong(name, TEXT_BODY, p.text))
+            .child(status_value(p, state.1, state.0, state.2)))
+        .child(body(format!("{} · {}", d.mac, if d.trusted { "Trusted" } else { "Not trusted" }), TEXT_META, p.text_secondary).wrap());
     let actions = action_buttons(p, s, d, &k);
 
     let mut r = if narrow {
-        col().w_full().px(14.0).py(12.0).gap(9.0).items_start()
-            .child(row().w_full().items_start().gap(10.0).child(tile).child(ident))
+        col().w_full().py(11.0).gap(8.0).items_start()
+            .child(ident)
             .child(row().w_full().justify_end().child(actions))
     } else {
-        row().w_full().min_h(62.0).px(18.0).py(10.0).gap(12.0).items_center()
-            .child(tile)
+        row().w_full().min_h(56.0).py(10.0).gap(12.0).items_center()
             .child(ident)
             .child(actions)
     };
@@ -130,37 +116,35 @@ fn device_row(p: &Palette, s: &State, narrow: bool, d: &BtDevice, last: bool) ->
 }
 
 pub fn view(s: &State, p: &Palette, w: f32, _h: f32, narrow: bool) -> PageOut {
-    let mut page = col().w_full().child(page_header(p, "Nyx-Pi", "Bluetooth", Some("Pair, connect and manage Bluetooth devices.".to_string()), narrow));
+    let mut page = col().w_full().child(page_header(p, "Bluetooth", narrow));
 
     let data = s.bt.data.as_ref();
     match data {
         None => {
             let panel = if s.bt_scanning {
-                state_panel(p, ICON_SEARCH, Tone::Indigo, "Scanning for devices…", "Looking for Bluetooth devices in range. This can take about ten seconds.", None, narrow)
+                state_panel(p, ICON_SEARCH, "Scanning for devices…", "Looking for Bluetooth devices in range. This can take about ten seconds.", None, narrow)
             } else if s.bt.phase == Phase::Error {
-                state_panel(p, ICON_WARN, Tone::Orange, "Could not load Bluetooth", &s.bt.error, Some(button(p, "bt-retry", "Try again", BtnKind::SmallSecondary, Some(ICON_REFRESH)).on_press(app::retry_bt)), narrow)
+                state_panel(p, ICON_WARN, "Could not load Bluetooth", &s.bt.error, Some(button(p, "bt-retry", "Try again", BtnKind::SmallSecondary, Some(ICON_REFRESH)).on_press(app::retry_bt)), narrow)
             } else {
-                state_panel(p, ICON_BLUETOOTH, Tone::Indigo, "Checking Bluetooth", "Reading the adapter status from the Pi.", None, narrow)
+                state_panel(p, ICON_BLUETOOTH, "Checking Bluetooth", "Reading the adapter status from the Pi.", None, narrow)
             };
             page = page.child(panel);
         }
         Some(status) => {
-            let (headline, sub, badge_el) = if !status.powered {
-                ("Bluetooth is off".to_string(), "The adapter is powered down on the Pi. Turn it on, then refresh.".to_string(), badge(p, "Off", BannerKind::Danger))
+            let (headline, state_dot, state_text) = if !status.powered {
+                ("Bluetooth is off".to_string(), p.neutral_dot, "Off".to_string())
+            } else if status.devices.is_empty() {
+                ("Bluetooth is on".to_string(), p.ok_dot, "No devices".to_string())
             } else {
-                let pair = if status.pairable { "Pairable" } else { "Not pairable" };
-                let disc = if status.discoverable { "Discoverable" } else { "Not discoverable" };
-                ("Bluetooth is on".to_string(), format!("{pair} · {disc} · {} device(s) known", status.devices.len()), badge(p, "On", BannerKind::Ok))
+                let dot = if status.discoverable { p.ok_dot } else { p.neutral_dot };
+                (format!("Bluetooth is on · {} device(s)", status.devices.len()), dot, if status.discoverable { "Discoverable".to_string() } else { "Not discoverable".to_string() })
             };
-            let core = row().items_center().gap(12.0)
-                .child(icon_tile(ICON_BLUETOOTH, if status.powered { Tone::Indigo } else { Tone::Gray }, p, 44.0))
-                .child(col().grow(1.0).min_w(0.0).gap(3.0).items_start().child(strong(headline, if narrow { 17.0 } else { 19.0 }, p.text)).child(body(sub, 12.0, p.text_secondary).wrap()));
-            let head = if narrow {
-                col().w_full().gap(10.0).items_start().child(core.w_full()).child(badge_el)
-            } else {
-                row().w_full().items_center().gap(12.0).child(core.grow(1.0).min_w(0.0)).child(badge_el)
-            };
-            page = page.child(glass(p, 22.0).w_full().padding(18.0).child(head));
+            page = page.child(
+                row().w_full().items_center().gap(10.0)
+                    .child(strong(headline, TEXT_LARGE, p.text).wrap())
+                    .child(el().grow(1.0))
+                    .child(status_value(p, state_dot, &state_text, p.text_secondary)),
+            );
 
             if let Some(err) = &s.bt_error {
                 page = page.child(el().h(12.0)).child(banner(p, BannerKind::Danger, err));
@@ -180,7 +164,7 @@ pub fn view(s: &State, p: &Palette, w: f32, _h: f32, narrow: bool) -> PageOut {
                 button(p, "bt-refresh", "Refresh", BtnKind::SmallGhost, Some(ICON_REFRESH)).on_press(app::refresh_bt)
             };
             let actions = row().items_center().gap(4.0).child(refresh_btn).child(scan_btn);
-            page = page.child(section_label(p, "Devices", Some(actions), narrow));
+            page = page.child(section_label(p, "Devices", Some(actions)));
 
             if let Some(err) = &s.bt_scan_error {
                 page = page.child(banner(p, BannerKind::Danger, err)).child(el().h(10.0));
@@ -188,21 +172,9 @@ pub fn view(s: &State, p: &Palette, w: f32, _h: f32, narrow: bool) -> PageOut {
 
             if status.devices.is_empty() {
                 let panel = if s.bt_scanning {
-                    state_panel(p, ICON_SEARCH, Tone::Indigo, "Scanning…", "Looking for Bluetooth devices in range. Put your device in pairing mode and wait.", None, narrow)
+                    state_panel(p, ICON_SEARCH, "Scanning…", "Looking for Bluetooth devices in range. Put your device in pairing mode and wait.", None, narrow)
                 } else {
-                    state_panel(
-                        p,
-                        ICON_BLUETOOTH,
-                        Tone::Indigo,
-                        "No devices yet",
-                        if status.powered { "Put the device in pairing mode, then scan for nearby devices." } else { "Turn Bluetooth on, then scan for nearby devices." },
-                        if status.powered {
-                            Some(button(p, "bt-scan-empty", "Scan for devices", BtnKind::SmallSecondary, Some(ICON_SEARCH)).disabled(s.bt_scanning).on_press(app::bt_scan))
-                        } else {
-                            None
-                        },
-                        narrow,
-                    )
+                    state_panel(p, ICON_BLUETOOTH, "No devices yet", if status.powered { "Put the device in pairing mode, then scan for nearby devices." } else { "Turn Bluetooth on, then scan for nearby devices." }, None, narrow)
                 };
                 page = page.child(panel);
             } else {
@@ -212,10 +184,9 @@ pub fn view(s: &State, p: &Palette, w: f32, _h: f32, narrow: bool) -> PageOut {
                 let rows: Vec<El> = list.iter().enumerate().map(|(i, d)| device_row(p, s, narrow, d, i + 1 == n)).collect();
                 page = page.child(panel(p, rows));
                 if s.bt_scanning {
-                    page = page.child(el().h(10.0)).child(state_panel(p, ICON_SEARCH, Tone::Indigo, "Scanning…", "New devices appear here when the scan finishes.", None, narrow));
+                    page = page.child(el().h(10.0)).child(state_panel(p, ICON_SEARCH, "Scanning…", "New devices appear here when the scan finishes.", None, narrow));
                 }
             }
-            page = page.child(col().w_full().pt(12.0).px(4.0).child(body("Pairing and connecting can take a few seconds. Keep the device close to the Pi.", 11.0, p.text_secondary).w_full().wrap()));
         }
     }
 
