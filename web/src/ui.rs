@@ -56,10 +56,8 @@ pub fn raised(p: &Palette, e: El) -> El {
 fn raised_solid(p: &Palette, e: El, top: Color, bottom: Color) -> El {
     e.fill(bottom)
         .linear_gradient(PI, [(0.0, top), (1.0, bottom)])
-        .border_gradient(1.0, rgba(0xFFFFFF, 0.22), rgba(0x000000, 0.22))
+        .border_gradient(1.0, rgba(0xFFFFFF, 0.14), rgba(0x000000, 0.08))
         .shadow(1.0, 2.0, p.shadow_near)
-        .shadow(4.0, 12.0, bottom.alpha(0.30))
-        .box_shadow(inset(1.0, 0.0, rgba(0xFFFFFF, 0.22)))
 }
 
 /// Hover and press feedback shared by everything raised.
@@ -90,8 +88,8 @@ fn bake_backdrop(p: &Palette, w: u32, h: u32) -> Pixels {
     let falloff = |len: u32, centre: f32, sigma: f32| -> Vec<f32> {
         (0..len).map(|i| (-((i as f32 - centre) / sigma).powi(2)).exp()).collect()
     };
-    let (ax, ay) = (falloff(w, w as f32 * 0.06, side * 0.30), falloff(h, h as f32 * 0.04, side * 0.30));
-    let (bx, by) = (falloff(w, w as f32 * 0.94, side * 0.32), falloff(h, h as f32 * 0.92, side * 0.32));
+    let (ax, ay) = (falloff(w, w as f32 * 0.5, side * 0.62), falloff(h, 0.0, side * 0.34));
+    let (bx, by) = (falloff(w, w as f32 * 0.5, side * 0.62), falloff(h, h as f32, side * 0.34));
     let (bg, a, b) = (srgb8(p.bg), srgb8(p.cloud_a), srgb8(p.cloud_b));
     let mut seed = 0x9E37_79B9_u32;
     let mut out = Vec::with_capacity(w as usize * h as usize * 4);
@@ -116,7 +114,7 @@ pub fn glass_strong(p: &Palette, radius: f32) -> El {
     glass(p, radius).fill(p.surface_strong)
 }
 
-/// A neutral backdrop with two quiet clouds of the accent colour behind the glass.
+/// A neutral backdrop: a breath of accent light from above, a little shade below.
 pub fn backdrop(p: &Palette, w: f32, h: f32) -> El {
     // Whole steps of 64 points, so dragging the window edge does not repaint on every frame;
     // very large windows are painted at half size.
@@ -228,9 +226,9 @@ pub fn button(p: &Palette, key: &str, label: &str, kind: BtnKind, icon_glyph: Op
     let small = kind.small();
     let (fg, solid_fill) = match kind {
         BtnKind::Primary | BtnKind::SmallPrimary => (p.on_accent, Some((p.accent_top, p.accent_bottom))),
-        BtnKind::Danger | BtnKind::SmallDanger => (p.on_accent, Some((p.danger, solid(0x96201A)))),
+        BtnKind::Danger | BtnKind::SmallDanger => (p.on_accent, Some((p.danger, solid(0xAB241C)))),
         BtnKind::Secondary | BtnKind::SmallSecondary | BtnKind::Soft | BtnKind::SmallSoft => (p.text, None),
-        BtnKind::Ghost | BtnKind::SmallGhost => (p.text_secondary, None),
+        BtnKind::Ghost | BtnKind::SmallGhost => (p.accent_text, None),
         BtnKind::SmallDangerGhost => (p.danger_text, None),
     };
     let mut b = row()
@@ -241,13 +239,15 @@ pub fn button(p: &Palette, key: &str, label: &str, kind: BtnKind, icon_glyph: Op
         .press_on_return()
         .hit()
         .h(if small { 34.0 } else { 40.0 })
-        .px(if small { 11.0 } else { 15.0 })
-        .radius(12.0)
+        .px(if small { 14.0 } else { 18.0 })
+        .radius(if small { 17.0 } else { 20.0 })
         .gap(7.0)
         .items_center()
         .justify_center();
     b = match solid_fill {
         Some((top, bottom)) => raised_solid(p, b, top, bottom),
+        // Secondary actions are plain text until hovered, as on Apple platforms.
+        None if matches!(kind, BtnKind::Ghost | BtnKind::SmallGhost | BtnKind::SmallDangerGhost) => b,
         None => raised(p, b),
     };
     b = pressable(p, b);
@@ -264,8 +264,8 @@ pub fn button_disabled(p: &Palette, key: &str, label: &str, icon_glyph: Option<&
         .role("button")
         .label(label.to_string())
         .h(34.0)
-        .px(11.0)
-        .radius(12.0)
+        .px(14.0)
+        .radius(17.0)
         .gap(7.0)
         .items_center()
         .justify_center()
@@ -287,7 +287,7 @@ pub fn icon_button(p: &Palette, key: &str, glyph: &str, label: &str, size: f32) 
         .press_on_return()
         .hit()
         .size(size, size)
-        .radius(10.0)
+        .radius(size / 2.0)
         .center()
         .child(icon(glyph, (size * 0.42).round(), p.text_secondary));
     pressable(p, raised(p, b))

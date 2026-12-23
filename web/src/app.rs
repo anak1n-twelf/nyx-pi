@@ -952,9 +952,9 @@ fn sidebar(s: &State, p: &Palette, _w: f32, h: f32) -> El {
             .items_center()
             .radius(10.0)
             .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx))
-            .child(icon(page.icon(), 14.0, fg))
+            .child(icon(page.icon(), 14.0, if active { p.accent_text } else { fg }))
             .child(txt(page.title().to_string(), TEXT_BODY, if active { 700.0 } else { 400.0 }, fg));
-        nav_col = nav_col.child(if active { raised(p, item) } else { item.hover(p.row_hover) });
+        nav_col = nav_col.child(if active { item.fill(p.segment_track) } else { item.hover(p.row_hover) });
     }
 
     let mut side = glass(p, 20.0)
@@ -996,7 +996,7 @@ fn compact_nav(s: &State, p: &Palette) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], p.divider);
     for page in Page::ALL {
         let active = s.page == page;
-        let fg = if active { p.text } else { p.text_secondary };
+        let fg = if active { p.accent_text } else { p.text_secondary };
         let item = col()
             .key(format!("nav-{}", page.key()))
             .role("button")
@@ -1014,7 +1014,7 @@ fn compact_nav(s: &State, p: &Palette) -> El {
             .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx))
             .child(icon(page.icon(), 16.0, fg))
             .child(txt(page.title().to_string(), TEXT_META, if active { 700.0 } else { 400.0 }, fg));
-        bar = bar.child(if active { raised(p, item) } else { item.hover(p.row_hover) });
+        bar = bar.child(if active { item } else { item.hover(p.row_hover) });
     }
     bar
 }
