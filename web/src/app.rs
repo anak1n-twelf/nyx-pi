@@ -884,7 +884,7 @@ fn brand(p: &Palette) -> El {
 }
 
 pub(crate) fn theme_segment_active(p: &Palette, active: ThemeChoice) -> El {
-    let mut seg = row().w_full().gap(2.0).padding(2.0).radius(10.0).fill(p.segment_track);
+    let mut seg = sunken(p, row().w_full().gap(2.0).padding(2.0).radius(10.0).fill(p.segment_track));
     for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Auto] {
         let on = choice == active;
         let item = row()
@@ -900,9 +900,8 @@ pub(crate) fn theme_segment_active(p: &Palette, active: ThemeChoice) -> El {
             .gap(4.0)
             .items_center()
             .justify_center()
-            .fill(if on { p.segment_active } else { Color::TRANSPARENT })
-            .hover_fill(if on { p.segment_active } else { p.row_hover })
             .on_press(move |s: &mut State, tx: &mut Tx| set_theme(s, choice, tx));
+        let item = if on { raised(p, item) } else { item.hover(p.row_hover) };
         let fg = if on { p.text } else { p.text_secondary };
         seg = seg.child(item.child(icon(choice.icon(), 10.0, fg)).child(txt(choice.label(), TEXT_META, if on { 700.0 } else { 400.0 }, fg)));
     }
@@ -952,20 +951,17 @@ fn sidebar(s: &State, p: &Palette, _w: f32, h: f32) -> El {
             .gap(10.0)
             .items_center()
             .radius(10.0)
-            .fill(if active { p.neutral_soft } else { Color::TRANSPARENT })
-            .hover_fill(if active { p.neutral_soft } else { p.row_hover })
             .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx))
             .child(icon(page.icon(), 14.0, fg))
             .child(txt(page.title().to_string(), TEXT_BODY, if active { 700.0 } else { 400.0 }, fg));
-        nav_col = nav_col.child(item);
+        nav_col = nav_col.child(if active { raised(p, item) } else { item.hover(p.row_hover) });
     }
 
-    let mut side = col()
+    let mut side = glass(p, 20.0)
         .key("sidebar")
-        .size(196.0, h)
-        .padding(16.0)
-        .gap(2.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], p.divider);
+        .size(200.0, h - 24.0)
+        .padding(14.0)
+        .gap(2.0);
     side = side
         .child(el().px(8.0).pt(6.0).pb(20.0).child(brand(p)))
         .child(nav_col)
@@ -976,27 +972,27 @@ fn sidebar(s: &State, p: &Palette, _w: f32, h: f32) -> El {
 }
 
 fn compact_top(s: &State, p: &Palette) -> El {
-    row()
+    frost(p, row())
         .w_full()
         .items_center()
         .gap(8.0)
         .px(16.0)
         .py(8.0)
-        .fill(p.bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.divider)
         .child(text(s.page.title().to_string()).font(font(TEXT_TITLE, 700.0).tracking(-0.2)).color(p.text))
         .child(el().grow(1.0))
         .child(icon_button(p, "theme-cycle", s.theme.icon(), &format!("Theme: {}. Switch theme", s.theme.label()), 36.0).on_press(cycle_theme))
 }
 
 fn compact_nav(s: &State, p: &Palette) -> El {
-    let mut bar = row()
+    let mut bar = frost(p, row())
         .key("compact-nav")
         .w_full()
+        .h(62.0)
         .gap(0.0)
         .px(8.0)
         .pt(4.0)
         .pb(6.0)
-        .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.divider);
     for page in Page::ALL {
         let active = s.page == page;
@@ -1015,12 +1011,10 @@ fn compact_nav(s: &State, p: &Palette) -> El {
             .items_center()
             .justify_center()
             .radius(10.0)
-            .fill(if active { p.neutral_soft } else { Color::TRANSPARENT })
-            .hover_fill(if active { p.neutral_soft } else { p.row_hover })
             .on_press(move |st: &mut State, tx: &mut Tx| nav(st, page, tx))
             .child(icon(page.icon(), 16.0, fg))
             .child(txt(page.title().to_string(), TEXT_META, if active { 700.0 } else { 400.0 }, fg));
-        bar = bar.child(item);
+        bar = bar.child(if active { raised(p, item) } else { item.hover(p.row_hover) });
     }
     bar
 }
@@ -1083,7 +1077,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .scroll(ScrollSpec::default())
             .child(col().key("page-content").w_full().max_w(CONTENT_MAX).padding(32.0).pb(36.0).child(out.body));
         let shell = row().key("shell").size(w, h).gap(0.0)
-            .child(sidebar(s, &p, w, h))
+            .child(el().padding(12.0).pr(0.0).child(sidebar(s, &p, w, h)))
             .child(inner);
         root = root.child(shell);
     }

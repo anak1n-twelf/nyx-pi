@@ -44,5 +44,5 @@ pub fn modal_layer(p: &Palette, card: El, dismiss: fn(&mut State)) -> El {
 
 /// Shared style for modal cards.
 pub fn dialog_shell(p: &Palette, key: &str, title: &str) -> El {
-    crate::ui::glass_strong(p, 14.0).key(key).role("dialog").label(title.to_string()).padding(22.0).gap(0.0)
+    crate::ui::glass_strong(p, 20.0).key(key).role("dialog").label(title.to_string()).padding(22.0).gap(0.0)
 }

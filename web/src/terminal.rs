@@ -107,7 +107,7 @@ fn touch_keys(p: &Palette) -> El {
         ("left", "←", &b"\x1b[D"[..]),
         ("right", "→", &b"\x1b[C"[..]),
     ] {
-        keys = keys.child(
+        keys = keys.child(pressable(p, raised(p, 
             el().key(format!("term-key-{key}"))
                 .role("button")
                 .label(label)
@@ -117,16 +117,13 @@ fn touch_keys(p: &Palette) -> El {
                 .h(34.0)
                 .radius(8.0)
                 .center()
-                .fill(rune::Color::TRANSPARENT)
-                .border(1.0, p.border)
-                .hover_fill(p.row_hover)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.term.send(bytes);
                     s.term_focus = true;
                     tx.request_poll();
                 })
                 .child(txt(label, TEXT_META, 400.0, p.text)),
-        );
+        )));
     }
     keys
 }
@@ -160,6 +157,7 @@ pub fn panel(s: &State, p: &Palette, narrow: bool, height: f32, cx: &mut Cx<Stat
                 .radius(10.0)
                 .clip_rounded(10.0)
                 .fill(p.terminal_bg)
+                .backdrop_blur(26.0)
                 .border(1.0, p.border)
                 .padding(if narrow { 8.0 } else { 12.0 })
                 .child(screen(s, p, cx)),

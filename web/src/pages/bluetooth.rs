@@ -137,12 +137,11 @@ pub fn view(s: &State, p: &Palette, w: f32, _h: f32, narrow: bool) -> PageOut {
                 ("Bluetooth is on".to_string(), p.ok_dot, "No devices".to_string())
             } else {
                 let dot = if status.discoverable { p.ok_dot } else { p.neutral_dot };
-                (format!("Bluetooth is on · {} device(s)", status.devices.len()), dot, if status.discoverable { "Discoverable".to_string() } else { "Not discoverable".to_string() })
+                (format!("Bluetooth is on · {} {}", status.devices.len(), if status.devices.len() == 1 { "device" } else { "devices" }), dot, if status.discoverable { "Discoverable".to_string() } else { "Not discoverable".to_string() })
             };
             page = page.child(
-                row().w_full().items_center().gap(10.0)
-                    .child(strong(headline, TEXT_LARGE, p.text).wrap())
-                    .child(el().grow(1.0))
+                row().w_full().items_center().justify_between().gap(8.0).flex_wrap()
+                    .child(strong(headline, if narrow { TEXT_TITLE } else { TEXT_LARGE }, p.text))
                     .child(status_value(p, state_dot, &state_text, p.text_secondary)),
             );
 

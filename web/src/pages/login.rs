@@ -7,7 +7,7 @@ use crate::theme::*;
 use crate::ui::*;
 
 fn login_card(p: &Palette, narrow: bool, w: f32) -> El {
-    glass_strong(p, 14.0)
+    glass_strong(p, 20.0)
         .key("login-card")
         .w(380.0)
         .max_w((w - 32.0).max(240.0))

@@ -92,11 +92,11 @@ pub fn view(s: &State, p: &Palette, _w: f32, _h: f32, narrow: bool) -> PageOut {
     let temp_high = sys.temperature_c.unwrap_or(0.0) >= 75.0;
     let temp_warn = sys.temperature_c.unwrap_or(0.0) >= 65.0;
     let temp_bar = if temp_high { p.danger_dot } else if temp_warn { p.warn_dot } else { p.accent_top };
-    let metrics = row().w_full().gap(20.0).flex_wrap()
+    let metrics = glass(p, 16.0).w_full().padding(18.0).child(row().w_full().gap(20.0).flex_wrap()
         .child(metric(p, narrow, "CPU", format!("{}%", num(sys.cpu_percent, 1)), (sys.cpu_percent / 100.0) as f32, p.accent_top))
         .child(metric(p, narrow, "Temperature", format_temp(sys.temperature_c), (sys.temperature_c.unwrap_or(0.0) / 100.0) as f32, temp_bar))
         .child(metric(p, narrow, "Memory", format!("{}%", num(sys.ram_percent, 0)), (sys.ram_percent / 100.0) as f32, p.accent_top))
-        .child(metric(p, narrow, "Storage", format!("{}%", num(sys.disk_percent, 0)), (sys.disk_percent / 100.0) as f32, p.accent_top));
+        .child(metric(p, narrow, "Storage", format!("{}%", num(sys.disk_percent, 0)), (sys.disk_percent / 100.0) as f32, p.accent_top)));
     page = page.child(metrics);
 
     let refresh = button(p, "overview-refresh", "Refresh", BtnKind::SmallGhost, Some(ICON_REFRESH)).on_press(app::retry_overview);

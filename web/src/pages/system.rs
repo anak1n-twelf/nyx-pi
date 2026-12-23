@@ -66,9 +66,9 @@ pub fn view(s: &State, p: &Palette, _w: f32, _h: f32, narrow: bool) -> PageOut {
 
     page = page.child(section_label(p, "Appearance", None));
     page = page.child(
-        row().w_full().items_center().justify_between().gap(12.0).py(8.0)
+        panel(p, vec![row().w_full().min_h(46.0).items_center().justify_between().gap(12.0)
             .child(body("Accent", TEXT_BODY, p.text_secondary))
-            .child(app::accent_picker(p, false)),
+            .child(app::accent_picker(p, false))]),
     );
 
     if narrow {

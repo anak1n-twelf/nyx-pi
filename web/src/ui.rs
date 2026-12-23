@@ -1,6 +1,8 @@
 //! Shared visual building blocks: surfaces, the backdrop, rows, buttons and states.
 
-use rune::{BackdropBlur, Color, El, ScrollSpec, col, el, row, text};
+use std::{cell::RefCell, f32::consts::PI};
+
+use rune::{BackdropBlur, Color, El, Pixels, ScrollSpec, Shadow, col, el, row, text};
 
 use crate::theme::*;
 
@@ -23,26 +25,115 @@ pub fn body(s: impl Into<String>, size: f32, color: Color) -> El {
     txt(s, size, 400.0, color)
 }
 
-/// A restrained translucent surface: hairline border, small radius, no glow.
+/// Frosted glass: blurs what is behind it, with a rim lit from above and a soft shadow.
 pub fn glass(p: &Palette, radius: f32) -> El {
-    col()
-        .radius(radius)
-        .fill(p.surface)
-        .backdrop_blur(BackdropBlur::new(18.0).saturate(1.15))
-        .border(1.0, p.border)
+    frost(p, col().radius(radius))
+        .border_gradient(1.0, p.rim_top, p.rim_bottom)
+        .shadow(1.0, 2.0, p.shadow_near)
+        .shadow(10.0, 30.0, p.shadow_far)
+}
+
+/// The frosted fill alone, for bars that run edge to edge.
+pub fn frost(p: &Palette, e: El) -> El {
+    e.fill(p.surface).backdrop_blur(BackdropBlur::new(26.0).saturate(1.5))
+}
+
+fn inset(y: f32, blur: f32, color: Color) -> Shadow {
+    Shadow { x: 0.0, y, blur, spread: 0.0, color, inset: true }
+}
+
+/// Neutral relief: lit top edge, shaded bottom edge, short shadow. It sinks a little when pressed.
+pub fn raised(p: &Palette, e: El) -> El {
+    e.fill(Color::TRANSPARENT)
+        .linear_gradient(PI, [(0.0, p.raised_top), (1.0, p.raised_bottom)])
+        .border_gradient(1.0, p.raised_rim_top, p.raised_rim_bottom)
+        .shadow(1.0, 2.0, p.shadow_near)
+        .shadow(3.0, 8.0, p.shadow_far)
+        .box_shadow(inset(1.0, 0.0, p.raised_shine))
+}
+
+/// The same relief in a solid colour, under white text.
+fn raised_solid(p: &Palette, e: El, top: Color, bottom: Color) -> El {
+    e.fill(bottom)
+        .linear_gradient(PI, [(0.0, top), (1.0, bottom)])
+        .border_gradient(1.0, rgba(0xFFFFFF, 0.22), rgba(0x000000, 0.22))
+        .shadow(1.0, 2.0, p.shadow_near)
+        .shadow(4.0, 12.0, bottom.alpha(0.30))
+        .box_shadow(inset(1.0, 0.0, rgba(0xFFFFFF, 0.22)))
+}
+
+/// Hover and press feedback shared by everything raised.
+pub fn pressable(p: &Palette, e: El) -> El {
+    e.hover(p.row_hover).press(p.press_shade).press_offset(0.0, 1.0)
+}
+
+/// A surface carved into the glass: inputs and the segment track.
+pub fn sunken(p: &Palette, e: El) -> El {
+    e.box_shadow(inset(1.0, 3.0, p.sunken_shadow))
+}
+
+/// The last backdrop drawn, with the size and colours it was drawn for.
+type Baked = ((u32, u32, bool, &'static str), Pixels);
+
+thread_local! {
+    static BACKDROP: RefCell<Option<Baked>> = const { RefCell::new(None) };
+}
+
+fn srgb8(c: Color) -> [f32; 3] {
+    [c.r, c.g, c.b].map(|v| 255.0 * if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
+}
+
+/// Paints the backdrop into pixels. Rune's web renderer does not dither gradients, so wide faint
+/// ones show rings; one grey level of noise per pixel hides them.
+fn bake_backdrop(p: &Palette, w: u32, h: u32) -> Pixels {
+    let side = w.max(h) as f32;
+    let falloff = |len: u32, centre: f32, sigma: f32| -> Vec<f32> {
+        (0..len).map(|i| (-((i as f32 - centre) / sigma).powi(2)).exp()).collect()
+    };
+    let (ax, ay) = (falloff(w, w as f32 * 0.06, side * 0.30), falloff(h, h as f32 * 0.04, side * 0.30));
+    let (bx, by) = (falloff(w, w as f32 * 0.94, side * 0.32), falloff(h, h as f32 * 0.92, side * 0.32));
+    let (bg, a, b) = (srgb8(p.bg), srgb8(p.cloud_a), srgb8(p.cloud_b));
+    let mut seed = 0x9E37_79B9_u32;
+    let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = ((seed & 0xFFFF) + (seed >> 16)) as f32 / 65_535.0 - 1.0;
+            let (ka, kb) = (p.cloud_a.a * ax[x] * ay[y], p.cloud_b.a * bx[x] * by[y]);
+            for i in 0..3 {
+                let v = bg[i] + (a[i] - bg[i]) * ka;
+                out.push((v + (b[i] - v) * kb + noise + 0.5) as u8);
+            }
+            out.push(255);
+        }
+    }
+    Pixels::from_rgba(w, h, out)
 }
 
 pub fn glass_strong(p: &Palette, radius: f32) -> El {
     glass(p, radius).fill(p.surface_strong)
 }
 
-/// A flat neutral backdrop with one very faint vertical wash.
+/// A neutral backdrop with two quiet clouds of the accent colour behind the glass.
 pub fn backdrop(p: &Palette, w: f32, h: f32) -> El {
+    // Whole steps of 64 points, so dragging the window edge does not repaint on every frame;
+    // very large windows are painted at half size.
+    let step = |v: f32| ((v.clamp(64.0, 7680.0) / 64.0).ceil() * 64.0) as u32;
+    let (fw, fh) = (step(w), step(h));
+    let div = if fw * fh > 2_500_000 { 2 } else { 1 };
+    let id = (fw / div, fh / div, p.dark, p.accent.key());
+    let pixels = BACKDROP.with_borrow_mut(|slot| match slot {
+        Some((have, pixels)) if *have == id => pixels.clone(),
+        _ => slot.insert((id, bake_backdrop(p, id.0, id.1))).1.clone(),
+    });
     el()
         .key("backdrop")
         .absolute(0.0, 0.0)
-        .size(w, h)
+        .size(fw as f32, fh as f32)
         .fill(p.bg)
+        .pixels(&pixels)
         .a11y_hidden()
 }
 
@@ -68,10 +159,9 @@ pub fn section_label(p: &Palette, label: &str, action: Option<El>) -> El {
     r
 }
 
-/// A plain list: rows carry their own hairlines, the panel adds no box.
+/// A list on one sheet of glass; rows carry their own hairlines.
 pub fn panel(p: &Palette, children: Vec<El>) -> El {
-    let _ = p;
-    col().w_full().children(children)
+    glass(p, 16.0).w_full().px(18.0).py(4.0).children(children)
 }
 
 pub fn dot(color: Color) -> El {
@@ -136,12 +226,12 @@ impl BtnKind {
 /// A button with a 40 pt (or 34 pt small) touch target and a visible label.
 pub fn button(p: &Palette, key: &str, label: &str, kind: BtnKind, icon_glyph: Option<&str>) -> El {
     let small = kind.small();
-    let (fg, bg, border) = match kind {
-        BtnKind::Primary | BtnKind::SmallPrimary => (p.on_accent, Some(p.accent_top), None),
-        BtnKind::Danger | BtnKind::SmallDanger => (p.on_accent, Some(p.danger), None),
-        BtnKind::Secondary | BtnKind::SmallSecondary | BtnKind::Soft | BtnKind::SmallSoft => (p.text, None, Some(p.border)),
-        BtnKind::Ghost | BtnKind::SmallGhost => (p.text_secondary, None, None),
-        BtnKind::SmallDangerGhost => (p.danger_text, None, None),
+    let (fg, solid_fill) = match kind {
+        BtnKind::Primary | BtnKind::SmallPrimary => (p.on_accent, Some((p.accent_top, p.accent_bottom))),
+        BtnKind::Danger | BtnKind::SmallDanger => (p.on_accent, Some((p.danger, solid(0x96201A)))),
+        BtnKind::Secondary | BtnKind::SmallSecondary | BtnKind::Soft | BtnKind::SmallSoft => (p.text, None),
+        BtnKind::Ghost | BtnKind::SmallGhost => (p.text_secondary, None),
+        BtnKind::SmallDangerGhost => (p.danger_text, None),
     };
     let mut b = row()
         .key(key)
@@ -156,20 +246,11 @@ pub fn button(p: &Palette, key: &str, label: &str, kind: BtnKind, icon_glyph: Op
         .gap(7.0)
         .items_center()
         .justify_center();
-    if let Some(fill) = bg {
-        b = b.fill(fill);
-    } else {
-        b = b.fill(Color::TRANSPARENT);
-    }
-    if let Some(border) = border {
-        b = b.border(1.0, border);
-    }
-    let hover = match kind {
-        BtnKind::Primary | BtnKind::SmallPrimary => p.accent_bottom,
-        BtnKind::Danger | BtnKind::SmallDanger => p.danger,
-        _ => p.row_hover,
+    b = match solid_fill {
+        Some((top, bottom)) => raised_solid(p, b, top, bottom),
+        None => raised(p, b),
     };
-    b = b.hover_fill(hover);
+    b = pressable(p, b);
     if let Some(glyph) = icon_glyph {
         b = b.child(icon(glyph, if small { 12.0 } else { 14.0 }, fg));
     }
@@ -197,7 +278,7 @@ pub fn button_disabled(p: &Palette, key: &str, label: &str, icon_glyph: Option<&
 }
 
 pub fn icon_button(p: &Palette, key: &str, glyph: &str, label: &str, size: f32) -> El {
-    el()
+    let b = el()
         .key(key)
         .role("button")
         .label(label.to_string())
@@ -208,9 +289,8 @@ pub fn icon_button(p: &Palette, key: &str, glyph: &str, label: &str, size: f32) 
         .size(size, size)
         .radius(10.0)
         .center()
-        .fill(Color::TRANSPARENT)
-        .hover_fill(p.row_hover)
-        .child(icon(glyph, (size * 0.42).round(), p.text_secondary))
+        .child(icon(glyph, (size * 0.42).round(), p.text_secondary));
+    pressable(p, raised(p, b))
 }
 
 pub fn field_label(p: &Palette, label: &str) -> El {
@@ -218,7 +298,7 @@ pub fn field_label(p: &Palette, label: &str) -> El {
 }
 
 pub fn input_style(edit_el: El, p: &Palette) -> El {
-    edit_el
+    sunken(p, edit_el)
         .single_line()
         .h(44.0)
         .padding(12.0)
@@ -273,7 +353,7 @@ pub fn state_panel(p: &Palette, glyph: &str, title: &str, message: &str, action:
     } else {
         row().w_full().gap(12.0).items_center().child(icon(glyph, 18.0, p.text_secondary)).child(content)
     };
-    glass(p, 12.0).w_full().padding(16.0).child(inner)
+    glass(p, 16.0).w_full().padding(18.0).child(inner)
 }
 
 pub fn scroll_col(key: &str) -> El {
