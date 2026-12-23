@@ -1,0 +1,258 @@
+namespace nyx
+
+const GIB: f64 = 1073741824.0
+const COMMAND_TIMEOUT_NS: u64 = 6000000000
+
+@derive(std.Json)
+pub struct Status {
+    pub hostname: str, pub ip: str, pub connection: str, pub recovery: bool, pub ssh: bool,
+    pub bluetooth: bool, pub cpu: f64, pub temperature: Option<f64>, pub memory: f64,
+    pub memory_used: f64, pub memory_total: f64, pub disk: f64, pub disk_free: f64, pub uptime: str,
+}
+
+@derive(std.Json)
+pub struct Device { pub hostname: str, pub display_name: str, pub model: str, pub uptime: str }
+
+@derive(std.Json)
+pub struct System {
+    pub temperature_c: Option<f64>, pub cpu_percent: f64, pub ram_used_gb: f64, pub ram_total_gb: f64,
+    pub ram_percent: f64, pub disk_used_gb: f64, pub disk_total_gb: f64, pub disk_percent: f64,
+    pub load: f64, pub name: str, pub version: str, pub kernel: str,
+}
+
+@derive(std.Json)
+pub struct Network {
+    pub connected: bool, pub interface: str, pub ssid: str, pub ipv4: str, pub gateway: str,
+    pub dns: str, pub mac: str, pub signal_dbm: Option<f64>, pub signal_percent: Option<f64>,
+    pub frequency_mhz: Option<u64>, pub channel: Option<u64>, pub bitrate: str,
+}
+
+@derive(std.Json)
+pub struct Bluetooth {
+    pub powered: bool, pub paired_count: u64, pub connected_count: u64,
+    pub paired_names: Vec<str>, pub connected_names: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Display {
+    pub active: bool, pub found: bool, pub name: str, pub resolution: str, pub bpp: str,
+    pub framebuffer: str,
+}
+
+@derive(std.Json)
+pub struct Recovery { pub ready: bool, pub active: bool, pub ssid: str, pub ip: str }
+
+@derive(std.Json)
+pub struct Services { pub ssh: bool, pub manager: bool, pub display: bool, pub recovery: bool }
+
+@derive(std.Json)
+pub struct Overview {
+    pub device: Device, pub system: System, pub network: Network, pub bluetooth: Bluetooth,
+    pub display: Display, pub recovery: Recovery, pub services: Services,
+}
+
+/// The trimmed text of `path`, or `""` when it can't be read.
+fn slurp(path: str) -> str needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(path) ?? "").trim()
+}
+
+/// Runs each argument list in turn and answers what it printed, `""` when it can't start.
+/// `std.sys.run_batch` would run them together, but inside a layer it needs `.Ffi` (Blood 0.0.19).
+fn outputs(argvs: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Process } {
+    let texts: Vec<str> = []
+    for argv in argvs { texts.push(output(argv)) }
+    texts
+}
+
+fn output(argv: Vec<str>) -> str needs { std.sys.Process } {
+    let command = std.sys.argv_command(argv)
+    // argv_command drops stdout unless told otherwise.
+    command.stdout = .Capture
+    command.timeout_ns = COMMAND_TIMEOUT_NS
+    try { std.sys.Process.run_status(command)?.stdout.trim() } catch { std.sys.IoError { .. } => "" }
+}
+
+pub fn read_cpu() -> CpuTimes needs { std.sys.Fs } { parse_cpu(slurp("/proc/stat")) }
+
+fn temperature() -> Option<f64> needs { std.sys.Fs } {
+    let text = slurp("/sys/class/thermal/thermal_zone0/temp")
+    if text.len() == 0 { return .None }
+    .Some(round_to(number(text) / 1000.0, 10.0))
+}
+
+fn uptime(always_minutes: bool) -> str needs { std.sys.Fs } {
+    let total = number(word_at(slurp("/proc/uptime"), 0)).to_u64()
+    let days = total / 86400
+    let hours = total % 86400 / 3600
+    let minutes = total % 3600 / 60
+    if days > 0 {
+        return if always_minutes { "${days}d ${hours}h ${minutes}m" } else { "${days}d ${hours}h" }
+    }
+    if hours > 0 || always_minutes { "${hours}h ${minutes}m" } else { "${minutes}m" }
+}
+
+fn network_commands() -> Vec<Vec<str>> {
+    [
+        ["iw", "dev", "wlan0", "link"],
+        ["ip", "-4", "-o", "addr", "show", "dev", "wlan0"],
+        ["ip", "route", "show", "default", "dev", "wlan0"],
+        ["resolvectl", "dns", "wlan0"],
+    ]
+}
+
+/// Builds the answer from the output of [[network_commands]], in that order.
+fn network_of(link_text: str, address: str, route: str, resolver: str) -> Network needs { std.sys.Fs } {
+    let link = parse_link(link_text)
+    let servers = words(word_tail(resolver))
+    if servers.is_empty() {
+        for line in slurp("/etc/resolv.conf").lines() {
+            if after(line, "nameserver ") is .Some(server) { servers.push(server) }
+        }
+    }
+    let ipv4 = word_after(address, "inet").split("/").get_cloned(0) ?? ""
+    let quality: Option<f64> = if link.signal is .Some(dbm) {
+        .Some(std.f64.round_ties_even(std.f64.clamp(2.0 * (dbm + 100.0), 0.0, 100.0)))
+    } else { .None }
+    let channel: Option<u64> = if link.frequency is .Some(mhz) { channel_of(mhz) } else { .None }
+    Network {
+        connected: link.connected,
+        interface: "wlan0",
+        ssid: or_else(link.ssid, "Disconnected"),
+        ipv4: or_else(ipv4, "No IP"),
+        gateway: or_else(word_after(route, "via"), "Unknown"),
+        dns: or_else(std.text.join(servers, ", "), "Unknown"),
+        mac: or_else(slurp("/sys/class/net/wlan0/address"), "Unknown"),
+        signal_dbm: link.signal,
+        signal_percent: quality,
+        frequency_mhz: link.frequency,
+        channel,
+        bitrate: or_else(link.bitrate, "Unknown"),
+    }
+}
+
+/// What follows the first `): ` in `Link 3 (wlan0): 1.1.1.1`.
+fn word_tail(resolver: str) -> str {
+    let at = resolver.find("):") ?? return ""
+    resolver[at + 2..resolver.len()].trim()
+}
+
+pub fn network() -> Network needs { std.sys.Fs, std.sys.Process } {
+    let out = outputs(network_commands())
+    network_of(out[0], out[1], out[2], out[3])
+}
+
+fn display(active: bool) -> Display needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list("/sys/class/graphics") ?? [] {
+        let base = "/sys/class/graphics/${entry.name}"
+        let name = slurp("$base/name")
+        if name.contains("ili9486") || name.contains("ILI9486") {
+            return Display {
+                active, found: true, name,
+                resolution: slurp("$base/virtual_size").replace(",", " × "),
+                bpp: slurp("$base/bits_per_pixel"),
+                framebuffer: "/dev/${entry.name}",
+            }
+        }
+    }
+    Display { active, found: false, name: "Not detected", resolution: "—", bpp: "", framebuffer: "—" }
+}
+
+pub fn status(cpu: f64) -> Status needs { std.sys.Fs, std.sys.Process } {
+    let out = outputs([
+        ["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", "wlan0"],
+        ["ip", "-4", "-o", "addr", "show", "dev", "wlan0"],
+        ["systemctl", "is-active", "sshd", "ssh"],
+        ["bluetoothctl", "show"],
+        ["df", "-B1", "--output=used,avail", "/"],
+    ])
+    let memory = slurp("/proc/meminfo")
+    let total = number(word_at(field(memory, "MemTotal:"), 0)) * 1024.0
+    let used = total - number(word_at(field(memory, "MemAvailable:"), 0)) * 1024.0
+    let sizes = words(out[4].replace("\n", " "))
+    let disk_used = number(sizes.get_cloned(2) ?? "")
+    let disk_free = number(sizes.get_cloned(3) ?? "")
+    Status {
+        hostname: slurp("/proc/sys/kernel/hostname"),
+        ip: or_else(word_after(out[1], "inet").split("/").get_cloned(0) ?? "", "Not connected"),
+        connection: or_else(out[0], "Not connected"),
+        recovery: out[0] == "nyx-setup",
+        ssh: out[2].lines().contains("active"),
+        bluetooth: out[3].contains("Powered: yes"),
+        cpu: round_to(cpu, 10.0),
+        temperature: temperature(),
+        memory: round_to(percent(used, total), 10.0),
+        memory_used: round_to(used / GIB, 100.0),
+        memory_total: round_to(total / GIB, 100.0),
+        disk: round_to(percent(disk_used, disk_used + disk_free), 10.0),
+        disk_free: round_to(disk_free / GIB, 10.0),
+        uptime: uptime(true),
+    }
+}
+
+pub fn overview(cpu: f64) -> Overview needs { std.sys.Fs, std.sys.Process } {
+    let commands = network_commands()
+    commands.push(["bluetoothctl", "show"])
+    commands.push(["bluetoothctl", "devices", "Paired"])
+    commands.push(["bluetoothctl", "devices", "Connected"])
+    commands.push(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"])
+    commands.push(["systemctl", "is-active", "sshd", "ssh", "nyx-manager.service", "nyx-display.service", "nyx-wifi-watchdog.service"])
+    commands.push(["df", "-B1", "--output=used,size", "/"])
+    let out = outputs(commands)
+
+    let units = out[8].lines()
+    let ssh = units.get_cloned(0) == .Some("active") || units.get_cloned(1) == .Some("active")
+    let manager = units.get_cloned(2) == .Some("active")
+    let display_on = units.get_cloned(3) == .Some("active")
+    let watchdog = units.get_cloned(4) == .Some("active")
+
+    let memory = slurp("/proc/meminfo")
+    let total = number(word_at(field(memory, "MemTotal:"), 0)) * 1024.0
+    let used = total - number(word_at(field(memory, "MemAvailable:"), 0)) * 1024.0
+    let sizes = words(out[9].replace("\n", " "))
+    let disk_used = number(sizes.get_cloned(2) ?? "")
+    let disk_total = number(sizes.get_cloned(3) ?? "")
+
+    let hostname = slurp("/proc/sys/kernel/hostname")
+    let release = slurp("/etc/os-release")
+    let setup = slurp("/etc/nyx-manager/setup.env")
+    let paired = device_names(out[5])
+    let connected = device_names(out[6])
+    Overview {
+        device: Device {
+            hostname: hostname.clone(),
+            display_name: if hostname.eq_ignore_ascii_case("nyx-pi") { "Nyx-Pi" } else { hostname },
+            model: or_else(slurp("/proc/device-tree/model").replace("\0", ""), "Raspberry Pi"),
+            uptime: uptime(false),
+        },
+        system: System {
+            temperature_c: temperature(),
+            cpu_percent: round_to(cpu, 1.0),
+            ram_used_gb: round_to(used / GIB, 10.0),
+            ram_total_gb: round_to(total / GIB, 10.0),
+            ram_percent: round_to(percent(used, total), 1.0),
+            disk_used_gb: round_to(disk_used / GIB, 10.0),
+            disk_total_gb: round_to(disk_total / GIB, 10.0),
+            disk_percent: round_to(percent(disk_used, disk_total), 1.0),
+            load: number(word_at(slurp("/proc/loadavg"), 0)),
+            name: or_else(unquote(field(release, "PRETTY_NAME=")), "Linux"),
+            version: unquote(field(release, "VERSION_ID=")),
+            kernel: slurp("/proc/sys/kernel/osrelease"),
+        },
+        network: network_of(out[0], out[1], out[2], out[3]),
+        bluetooth: Bluetooth {
+            powered: out[4].contains("Powered: yes"),
+            paired_count: paired.len(),
+            connected_count: connected.len(),
+            paired_names: paired,
+            connected_names: connected,
+        },
+        display: display(display_on),
+        recovery: Recovery {
+            ready: watchdog,
+            active: out[7].lines().contains("nyx-setup"),
+            ssid: or_else(unquote(field(setup, "SETUP_SSID=")), "NYX Setup"),
+            ip: or_else(unquote(field(setup, "SETUP_IP=")), "10.42.0.1"),
+        },
+        services: Services { ssh, manager, display: display_on, recovery: watchdog },
+    }
+}

@@ -34,7 +34,7 @@
 
 .terminal-toolbar-left {
     font-family:
-        "JetBrains Mono",
+        "OpenMono",
         ui-monospace,
         monospace;
 
@@ -101,7 +101,7 @@
     color: #46505c;
 
     font-family:
-        "JetBrains Mono",
+        "OpenMono",
         ui-monospace,
         monospace;
 
@@ -162,7 +162,7 @@
     color: #8a909a;
 
     font-family:
-        "JetBrains Mono",
+        "OpenMono",
         ui-monospace,
         monospace;
 

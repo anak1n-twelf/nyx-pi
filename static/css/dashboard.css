@@ -37,12 +37,9 @@ body {
 
 body {
     font-family:
-        -apple-system,
-        BlinkMacSystemFont,
-        "SF Pro Text",
-        "Helvetica Neue",
-        Arial,
-        sans-serif;
+        "OpenMono",
+        ui-monospace,
+        monospace;
 
     color: var(--text);
 
@@ -511,6 +508,9 @@ h1 {
 
     justify-content: space-between;
 
+    flex-wrap: wrap;
+    gap: 16px 24px;
+
     cursor: default;
 }
 
@@ -617,6 +617,13 @@ h1 {
     align-items: center;
 
     gap: 16px;
+
+    min-width: 0;
+}
+
+
+.hero-left > :last-child {
+    min-width: 0;
 }
 
 

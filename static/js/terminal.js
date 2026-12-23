@@ -212,7 +212,7 @@ function createNyxTerminal() {
                     false,
 
                 fontFamily:
-                    '"JetBrains Mono", '
+                    '"OpenMono", '
                     + '"Cascadia Code", '
                     + '"SFMono-Regular", '
                     + 'Consolas, monospace',

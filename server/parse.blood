@@ -1,0 +1,123 @@
+namespace nyx
+
+/// Aggregate CPU ticks since boot, from the first line of `/proc/stat`.
+@derive(Copy)
+pub struct CpuTimes { pub total: u64, pub idle: u64 }
+
+/// What `iw dev wlan0 link` says about the current Wi-Fi connection.
+pub struct WifiLink {
+    pub connected: bool,
+    pub ssid: str,
+    pub signal: Option<f64>,
+    pub frequency: Option<u64>,
+    pub bitrate: str,
+}
+
+/// Splits on spaces and tabs, dropping empty pieces.
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in text.replace("\t", " ").split(" ") {
+        let word = piece.trim()
+        if word.len() > 0 { out.push(word) }
+    }
+    out
+}
+
+/// The word at `index`, or `""`.
+pub fn word_at(text: str, index: u64) -> str {
+    words(text).get_cloned(index) ?? ""
+}
+
+/// The trimmed rest of `line` after `prefix`, when it starts with it.
+pub fn after(line: str, prefix: str) -> Option<str> {
+    if !line.starts_with(prefix) { return .None }
+    .Some(line[prefix.len()..line.len()].trim())
+}
+
+/// The rest of the first line that starts with `prefix` once trimmed, or `""`.
+pub fn field(text: str, prefix: str) -> str {
+    for line in text.lines() {
+        if after(line.trim(), prefix) is .Some(value) { return value }
+    }
+    ""
+}
+
+pub fn number(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+
+pub fn round_to(x: f64, scale: f64) -> f64 { std.f64.round_ties_even(x * scale) / scale }
+
+pub fn percent(part: f64, whole: f64) -> f64 {
+    if whole <= 0.0 { 0.0 } else { part / whole * 100.0 }
+}
+
+pub fn parse_cpu(stat: str) -> CpuTimes {
+    let columns = words(field(stat, "cpu "))
+    let total: u64 = 0
+    let idle: u64 = 0
+    for i in 0..columns.len() {
+        // Columns 8 and 9 (guest) are already counted inside user and nice.
+        if i < 8 {
+            let ticks = std.num.parse_u64(columns[i]) ?? 0
+            total += ticks
+            if i == 3 || i == 4 { idle += ticks }
+        }
+    }
+    CpuTimes { total, idle }
+}
+
+/// Busy percentage between two samples; `.None` when no time passed.
+pub fn cpu_percent(before: CpuTimes, now: CpuTimes) -> Option<f64> {
+    if now.total <= before.total || now.idle < before.idle { return .None }
+    let total = now.total - before.total
+    let idle = std.num.min(now.idle - before.idle, total)
+    .Some(percent((total - idle).to_f64(), total.to_f64()))
+}
+
+pub fn parse_link(text: str) -> WifiLink {
+    let signal = word_at(field(text, "signal:"), 0)
+    let frequency = word_at(field(text, "freq:"), 0)
+    let bitrate = field(text, "tx bitrate:")
+    WifiLink {
+        connected: text.trim().len() > 0 && !text.contains("Not connected"),
+        ssid: field(text, "SSID:"),
+        signal: if signal.len() > 0 { .Some(number(signal)) } else { .None },
+        frequency: if frequency.len() > 0 { .Some(number(frequency).to_u64()) } else { .None },
+        bitrate: if bitrate.len() > 0 { bitrate } else { field(text, "rx bitrate:") },
+    }
+}
+
+pub fn channel_of(mhz: u64) -> Option<u64> {
+    if mhz == 2484 { return .Some(14) }
+    if mhz >= 2412 && mhz <= 2472 { return .Some((mhz - 2407) / 5) }
+    if mhz >= 5000 && mhz <= 5895 { return .Some((mhz - 5000) / 5) }
+    if mhz >= 5955 && mhz <= 7115 { return .Some((mhz - 5950) / 5) }
+    .None
+}
+
+/// The word after `marker`: `word_after("default via 10.0.0.1", "via")` is `"10.0.0.1"`.
+pub fn word_after(text: str, marker: str) -> str {
+    let all = words(text.replace("\n", " "))
+    for i in 1..all.len() {
+        if all[i - 1] == marker { return all[i].clone() }
+    }
+    ""
+}
+
+/// Device names from `bluetoothctl devices`: `Device <mac> <name>`.
+pub fn device_names(text: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for line in text.lines() {
+        if after(line, "Device ") is .Some(rest) {
+            if rest.len() > 18 {
+                names.push(rest[18..rest.len()].clone().replace(" 5.0 KB", "").replace(" 3.0 KB", ""))
+            }
+        }
+    }
+    names
+}
+
+pub fn unquote(text: str) -> str { text.trim().replace("\"", "") }
+
+pub fn or_else(text: str, fallback: str) -> str {
+    if text.len() > 0 { text.clone() } else { fallback.clone() }
+}

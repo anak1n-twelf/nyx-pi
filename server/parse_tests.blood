@@ -1,0 +1,34 @@
+namespace nyx
+
+test "cpu usage ignores guest columns and counts iowait as idle" {
+    let before = parse_cpu("cpu  100 0 100 700 100 0 0 0 50 0\ncpu0 1 1 1 1\n")
+    assert before.total == 1000
+    assert before.idle == 800
+    let now = parse_cpu("cpu  150 0 100 750 100 0 0 0 90 0\n")
+    assert cpu_percent(before, now) == .Some(50.0)
+    assert cpu_percent(now, now) == .None
+}
+
+test "wifi link" {
+    let link = parse_link("Connected to aa:bb (on wlan0)\n\tSSID: Home: 5G\n\tfreq: 5220.0\n\tsignal: -31 dBm\n\trx bitrate: 1 MBit/s\n\ttx bitrate: 433.3 MBit/s\n")
+    assert link.connected
+    assert link.ssid == "Home: 5G"
+    assert link.signal == .Some(-31.0)
+    assert link.frequency == .Some(5220)
+    assert link.bitrate == "433.3 MBit/s"
+    assert channel_of(5220) == .Some(44)
+    assert channel_of(2437) == .Some(6)
+    assert channel_of(100) == .None
+    let down = parse_link("Not connected.\n")
+    assert !down.connected
+    assert down.signal == .None
+}
+
+test "words, routes and devices" {
+    assert word_after("default via 192.168.1.1 proto dhcp", "via") == "192.168.1.1"
+    assert word_after("", "via") == ""
+    assert word_at("a \t b", 1) == "b"
+    let names = device_names("Device AA:BB:CC:DD:EE:FF My Speaker\nnoise\n")
+    assert names.len() == 1
+    assert names[0] == "My Speaker"
+}

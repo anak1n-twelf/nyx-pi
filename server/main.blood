@@ -1,0 +1,99 @@
+namespace nyx
+
+const PORT: u16 = 8090
+const MAX_ASSET_BYTES: u64 = 4194304
+
+const STATUS: u32 = 100
+const OVERVIEW: u32 = 101
+const NETWORK: u32 = 102
+
+/// One file the server may send. Only the files listed in [[assets]] are reachable, so a request
+/// path never becomes a file path.
+struct Asset { url: str, file: str, kind: str }
+
+fn asset(url: str, file: str, kind: str) -> Asset {
+    Asset { url: url.clone(), file: file.clone(), kind: kind.clone() }
+}
+
+fn assets() -> Vec<Asset> {
+    let html = "text/html; charset=utf-8"
+    let css = "text/css; charset=utf-8"
+    let js = "text/javascript; charset=utf-8"
+    [
+        asset("/", "templates/index.html", html),
+        asset("/setup", "templates/setup.html", html),
+        asset("/static/css/fonts.css", "static/css/fonts.css", css),
+        asset("/static/css/dashboard.css", "static/css/dashboard.css", css),
+        asset("/static/css/setup.css", "static/css/setup.css", css),
+        asset("/static/css/terminal.css", "static/css/terminal.css", css),
+        asset("/static/js/bluetooth.js", "static/js/bluetooth.js", js),
+        asset("/static/js/dashboard.js", "static/js/dashboard.js", js),
+        asset("/static/js/display.js", "static/js/display.js", js),
+        asset("/static/js/setup.js", "static/js/setup.js", js),
+        asset("/static/js/terminal.js", "static/js/terminal.js", js),
+        asset("/static/vendor/xterm/xterm.css", "static/vendor/xterm/xterm.css", css),
+        asset("/static/vendor/xterm/xterm.js", "static/vendor/xterm/xterm.js", js),
+        asset("/static/vendor/xterm/xterm-addon-fit.js", "static/vendor/xterm/xterm-addon-fit.js", js),
+        asset("/static/fonts/OpenMono-Regular.woff2", "static/fonts/OpenMono-Regular.woff2", "font/woff2"),
+        asset("/static/fonts/OpenMono-Bold.woff2", "static/fonts/OpenMono-Bold.woff2", "font/woff2"),
+        asset("/static/fonts/OpenMono-Italic.woff2", "static/fonts/OpenMono-Italic.woff2", "font/woff2"),
+    ]
+}
+
+/// The last CPU sample and the percentage it gave, so a request never sleeps to measure.
+struct CpuMeter { last: CpuTimes, percent: f64 }
+
+fn web_root() -> str needs { std.sys.Env } { std.os.args().get_cloned(0) ?? "." }
+
+layer Web: http.App needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let root: str = web_root()
+    let files: Vec<Asset> = assets()
+    let meter: std.sync.Shared<std.sync.Mutex<CpuMeter>> = std.sync.Shared.new_mutex(CpuMeter { last: CpuTimes { total: 0, idle: 0 }, percent: 0.0 })
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..files.len() { b.add(.Get, files[i].url, i.to_u32())? }
+        b.add(.Get, "/api/status", STATUS)?
+        b.add(.Get, "/api/overview", OVERVIEW)?
+        b.add(.Get, "/api/network/status", NETWORK)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let answer = match req.route_id {
+            STATUS => http.Response.json(200, status(sample_cpu(meter)))
+            OVERVIEW => http.Response.json(200, overview(sample_cpu(meter)))
+            NETWORK => http.Response.json(200, network())
+            id => send(root, files[id.to_u64()])
+        }
+        answer.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+    }
+}
+
+fn sample_cpu(meter: std.sync.Shared<std.sync.Mutex<CpuMeter>>) -> f64 needs { std.sys.Fs } {
+    let now = read_cpu()
+    std.sync.Shared.with_mutex(meter, { mut m =>
+        if cpu_percent(m.last, now) is .Some(value) {
+            m.percent = value
+            m.last = now
+        }
+        m.percent
+    })
+}
+
+fn send(root: str, file: Asset) -> http.Response needs { std.sys.Fs } {
+    try {
+        let body = std.sys.Fs.read_regular_bounded("$root/${file.file}", MAX_ASSET_BYTES)?
+        http.Response.bytes(200, std.bytes.Bytes.into_vec(move body)).with_content_type(file.kind)
+    } catch {
+        std.sys.IoError { .. } => http.Response.status(500)
+    }
+}
+
+/// `nyx-server [WEB_ROOT]`: the folder that holds `templates/` and `static/`, `.` by default.
+/// Listens on 127.0.0.1 only.
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Web } {
+        std.sys.Stdio.eprintln("nyx: http://127.0.0.1:$PORT/")
+        http.serve(PORT)?
+    }
+}
