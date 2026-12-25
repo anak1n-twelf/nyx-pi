@@ -108,8 +108,8 @@ a.address{color:var(--accent);text-decoration:none}
 <section id="bye" hidden><h1 data-t="byeTitle"></h1><p data-t="bye"></p><div class="card pad"><span class="address" id="byeAddress"></span></div></section>
 </main>
 <script>
-const T = {
-en:{title:"Connect your Pi to Wi-Fi",intro:"Pick the network it should use.",other:"Another network",rescan:"Search again",searching:"Searching…",none:"No networks found yet.",
+const t = {
+title:"Connect your Pi to Wi-Fi",intro:"Pick the network it should use.",other:"Another network",rescan:"Search again",searching:"Searching…",none:"No networks found yet.",
 name:"Network name",password:"Password",reveal:"Show password",connect:"Connect",back:"Back",locked:"Password",free:"Open",company:"Not supported: it asks for a user name",
 openHint:"This network has no password.",passHint:"Type the password of this network.",otherHint:"Type it exactly as it appears on the router.",
 joining:n=>`Connecting to ${n}`,stay:h=>`Stay on ${h}. This page shows how it goes. If your phone leaves it, join it again.`,
@@ -122,23 +122,8 @@ finish:"Finish",loginTitle:"Nyx-Pi password",loginHint:"This Pi already has an o
 here:"Your Pi is connected",byCable:"It is connected by cable.",byWifi:"It is connected by Wi-Fi.",offline:"That network has no internet right now.",wifi:"Connect it to a Wi-Fi",byeTitle:"All set",bye:"The setup network is closing. Go back to your usual Wi-Fi and open:",
 lost:h=>`Waiting for the Pi. Check that you are on ${h}.`,
 e:{password:"The password isn't right. Try again.",address:"The router didn't give the Pi an address. Restart the router or try another network.",missing:"That network is out of reach. Move the Pi closer or check the name.",unknown:"It didn't connect. Try again.",
-short:"A Wi-Fi password has at least 8 characters.",name:"Type the name of the network.",busy:"The Pi is still working on it. Wait a moment.",unsupported:"This network asks for a user name, and that isn't supported.",net:"The Pi didn't answer. Check that you are on its network.",wrong:"That isn't the password.",wait:"Too many tries. Wait a minute.",noapp:"The web app isn't answering yet. Try again in a moment.",weak:"Use 10 characters or more.",set:"This Pi already has a password."}},
-es:{title:"Conecta tu Pi al Wi-Fi",intro:"Elige la red que debe usar.",other:"Otra red",rescan:"Buscar de nuevo",searching:"Buscando…",none:"Aún no aparece ninguna red.",
-name:"Nombre de la red",password:"Contraseña",reveal:"Mostrar contraseña",connect:"Conectar",back:"Volver",locked:"Con contraseña",free:"Abierta",company:"No compatible: pide un usuario",
-openHint:"Esta red no tiene contraseña.",passHint:"Escribe la contraseña de esta red.",otherHint:"Escríbelo tal como aparece en el router.",
-joining:n=>`Conectando a ${n}`,stay:h=>`Quédate en ${h}. Esta página te dirá cómo va. Si el móvil se sale, vuelve a entrar.`,
-leave:h=>`La red ${h} se cierra mientras la Pi se conecta. Si vuelve antes de dos minutos, no ha funcionado: entra otra vez para ver por qué.`,
-s1:"Preparando",s2:"Entrando en la red",s3:"Comprobando internet",done:"Conectada",
-full:n=>`Tu Pi está en ${n} y tiene internet.`,noNet:n=>`Tu Pi está en ${n}, pero esa red no tiene internet ahora mismo.`,portal:n=>`Tu Pi está en ${n}, pero esa red pide iniciar sesión en una página web antes de dar internet.`,maybe:n=>`Tu Pi está en ${n}.`,
-appPass:"Elige una contraseña para Nyx-Pi",appPassHint:"La usarás para manejar la Pi. 10 caracteres o más.",save:"Guardar contraseña",
-find:"Al salir de esta red, abre esto en tu red de siempre:",certificate:"El navegador avisará del certificado. Es el de la propia Pi: continúa.",copy:"Copiar dirección",copied:"Copiada",
-finish:"Terminar",loginTitle:"Contraseña de Nyx-Pi",loginHint:"Esta Pi ya tiene dueño. Escribe su contraseña para manejarla.",signin:"Entrar",
-here:"Tu Pi está conectada",byCable:"Está conectada por cable.",byWifi:"Está conectada por Wi-Fi.",offline:"Esa red no tiene internet ahora mismo.",wifi:"Conéctala a un Wi-Fi",byeTitle:"Todo listo",bye:"La red de configuración se está cerrando. Vuelve a tu Wi-Fi de siempre y abre:",
-lost:h=>`Esperando a la Pi. Comprueba que estás en ${h}.`,
-e:{password:"La contraseña no es correcta. Prueba otra vez.",address:"El router no le ha dado una dirección a la Pi. Reinícialo o prueba otra red.",missing:"Esa red no está al alcance. Acerca la Pi o revisa el nombre.",unknown:"No se ha podido conectar. Prueba otra vez.",
-short:"Una contraseña de Wi-Fi tiene al menos 8 caracteres.",name:"Escribe el nombre de la red.",busy:"La Pi todavía está en ello. Espera un momento.",unsupported:"Esta red pide un usuario y no es compatible.",net:"La Pi no responde. Comprueba que estás en su red.",wrong:"Esa no es la contraseña.",wait:"Demasiados intentos. Espera un minuto.",noapp:"La app web aún no responde. Prueba en un momento.",weak:"Usa 10 caracteres o más.",set:"Esta Pi ya tiene contraseña."}}};
-const lang = (navigator.language || "en").startsWith("es") ? "es" : "en", t = T[lang], $ = id => document.getElementById(id);
-document.documentElement.lang = lang;
+short:"A Wi-Fi password has at least 8 characters.",name:"Type the name of the network.",busy:"The Pi is still working on it. Wait a moment.",unsupported:"This network asks for a user name, and that isn't supported.",net:"The Pi didn't answer. Check that you are on its network.",wrong:"That isn't the password.",wait:"Too many tries. Wait a minute.",noapp:"The web app isn't answering yet. Try again in a moment.",weak:"Use 10 characters or more.",set:"This Pi already has a password."}};
+const $ = id => document.getElementById(id);
 document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
 $("chooseTitle").textContent = t.title; $("chooseIntro").textContent = t.intro;
 let view = "choose", picked = null, last = null, hotspot = "NYX-SETUP", misses = 0, timer = 0, listed = "", closing = false, dismissed = false;

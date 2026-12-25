@@ -33,4 +33,4 @@ Contract between the server (`server/`, Blood 0.0.19) and the web app (`web/`, R
 - One login shell (`bash -l`, `TERM=xterm-256color`) per connection, 24x80 until the first resize, at most 4 at a time. Closing the socket kills the shell.
 
 ## Static files
-`/` serves the Rune app (`web/dist/`), `/classic` the old page, `/setup` stays plain HTML. Files come from a fixed list built at start, never from a request path. `.wasm` is `application/wasm`.
+`/` serves the Rune app (`web/dist/`). Files come from a fixed list built at start, never from a request path. `.wasm` is `application/wasm`.

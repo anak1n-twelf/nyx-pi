@@ -1,1 +1,0 @@
-nyx ALL=(root) NOPASSWD: /usr/local/sbin/nyx-bluetooth-command *

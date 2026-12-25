@@ -1,2 +1,0 @@
-nyx ALL=(root) NOPASSWD: /usr/local/sbin/nyx-wifi-scan ""
-nyx ALL=(root) NOPASSWD: /usr/local/sbin/nyx-wifi-connect ""

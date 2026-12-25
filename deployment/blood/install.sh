@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs the Blood server, the web terminal and the Rune web app on the Pi, next to the
-# Python manager, which keeps running on port 443.
+# Installs the Blood server, the web terminal and the Rune web app on the Pi, served over HTTPS
+# on port 8443. Creates the "nyx" user and a self-signed certificate when they are missing.
 #
 #   sudo ./install.sh             install or update
 #   sudo ./install.sh uninstall   remove everything this script added (keeps the password file)
@@ -30,21 +30,44 @@ uninstall() {
         ufw delete allow from "$net" to any port "$PORT" proto tcp >/dev/null 2>&1 || true
     done
     rm -rf "$DEST"
-    echo "Removed. The Python manager on port 443 is unchanged."
+    rm -f /etc/sudoers.d/nyx-network-live /usr/local/sbin/nyx-network-live
+    echo "Removed. The nyx user, its password file and the certificate are kept."
 }
 
 if [[ "${1:-}" == uninstall ]]; then uninstall; exit 0; fi
 
 [[ "$LAN" =~ ^[0-9.]+/[0-9]+$ ]] || { echo "Can't tell which network this is. Set it: sudo NYX_LAN=192.168.1.0/24 $0" >&2; exit 1; }
-for need in nyx-server nyx-terminal templates static web/dist/index.html; do
+for need in nyx-server nyx-terminal web/dist/index.html nyx-network-live nyx-network-live.sudoers; do
     [[ -e "$HERE/$need" ]] || { echo "Missing $HERE/$need" >&2; exit 1; }
 done
+for bin in nginx openssl sudo visudo nmcli iw python3 useradd; do
+    command -v "$bin" >/dev/null 2>&1 || { echo "Missing command: $bin" >&2; exit 1; }
+done
+grep -qE '^[[:space:]]*include[[:space:]].*conf\.d/' /etc/nginx/nginx.conf || {
+    echo "nginx doesn't read /etc/nginx/conf.d. Add 'include /etc/nginx/conf.d/*.conf;' inside http { } in nginx.conf." >&2
+    exit 1
+}
+
+id nyx >/dev/null 2>&1 || useradd --system --user-group --create-home --home-dir /home/nyx nyx
+
+# The one thing the web app may run as root: joining and scanning Wi-Fi networks.
+install -m 755 -o root -g root "$HERE/nyx-network-live" /usr/local/sbin/nyx-network-live
+visudo -cqf "$HERE/nyx-network-live.sudoers"
+install -m 440 -o root -g root "$HERE/nyx-network-live.sudoers" /etc/sudoers.d/nyx-network-live
+
+# Kept if already there, so phones that accepted it don't get a new warning.
+TLS=/etc/nyx-manager/tls
+if [[ ! -s "$TLS/fullchain.pem" || ! -s "$TLS/privkey.pem" ]]; then
+    install -d -m 700 "$TLS"
+    (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+        -subj "/CN=$(cat /etc/hostname).local" -addext "subjectAltName=DNS:$(cat /etc/hostname).local" \
+        -keyout "$TLS/privkey.pem" -out "$TLS/fullchain.pem")
+fi
 
 # Files: a fresh copy swapped in whole, so a failed copy never leaves half an install.
 rm -rf "$DEST.new"
 install -d -m 755 "$DEST.new/web"
 install -m 755 "$HERE/nyx-server" "$HERE/nyx-terminal" "$DEST.new/"
-cp -r "$HERE/templates" "$HERE/static" "$DEST.new/"
 cp -r "$HERE/web/dist" "$DEST.new/web/"
 chown -R root:root "$DEST.new"
 chmod -R u=rwX,go=rX "$DEST.new"
@@ -67,7 +90,8 @@ if ! nginx -t; then
     exit 1
 fi
 [[ -n "$before" ]] && rm -f "$before"
-systemctl reload nginx
+systemctl enable --quiet nginx
+systemctl reload-or-restart nginx
 
 if command -v ufw >/dev/null; then
     for net in "$LAN" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do

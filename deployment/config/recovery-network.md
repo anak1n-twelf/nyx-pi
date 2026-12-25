@@ -27,7 +27,7 @@
 ## Page and API
 
 - Served only while the hotspot is active, only on port 80 from `10.42.0.0/24`, and only if the `Host` is `10.42.0.1`. Other hosts get a redirect to the page.
-- The page is one self-contained HTML file in English or Spanish, chosen from the browser's language.
+- The page is one self-contained HTML file.
 - `POST /api/login`, `/api/password`, `/api/join`, `/api/scan`, `/api/finish`, `/api/password`: JSON only, same `Origin` (`http://10.42.0.1` or with `:80`), max 2048 bytes.
 - `POST /api/password` creates the password only while there is none. The session is an `HttpOnly`, `SameSite=Strict` cookie.
 - Setup network names are never inserted as HTML. They are stored in NetworkManager profiles as byte values, so quotes, newlines or an SSID starting with `-` cannot change another setting or reach another command.
@@ -54,4 +54,4 @@ Install needs `dnsmasq` and `iw`; `nft` and `qrencode` are optional.
 
 - Offline unit tests (`tests.py`): parsing, channels, password rules, profiles, when the hotspot opens and closes, and the sign-in rules.
 - `lab.py`: end-to-end on simulated radios at 2.4 GHz, with a stand-in for the web app.
-- Not yet verified on the real Pi, with the real web app, or on 5 GHz.
+- On a real Raspberry Pi 4 with the real web app: one first-time setup from a phone, and the hotspot on 2.4 and 5 GHz. Losing the internet with the router up, the cable case and the SD card reset have not been tried on hardware.

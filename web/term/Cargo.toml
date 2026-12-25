@@ -3,7 +3,7 @@ name = "nyx-term"
 version = "0.1.0"
 edition = "2021"
 description = "Terminal emulator widget for Rune (wasm/browser) that talks to a PTY server over WebSocket"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [lib]
 crate-type = ["rlib"]

@@ -1,4 +1,0 @@
-# Nyx-Pi 3.5" GPIO display
-
-dtparam=spi=on
-dtoverlay=piscreen,drm,speed=16000000,rotate=0
