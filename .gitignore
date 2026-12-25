@@ -47,3 +47,6 @@ Thumbs.db
 *.old-*
 *.orig
 *.save
+
+# Assembled install folder
+/release/

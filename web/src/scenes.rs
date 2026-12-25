@@ -212,6 +212,8 @@ fn system_hot_dark(s: &mut State) {
 // ---- login
 fn login_light(s: &mut State) { *s = login_base(false); }
 fn login_dark(s: &mut State) { *s = login_base(true); }
+fn login_typed_light(s: &mut State) { let mut st = login_base(false); st.password.text = "secretpass".into(); *s = st; }
+fn login_typed_dark(s: &mut State) { let mut st = login_base(true); st.password.text = "secretpass".into(); *s = st; }
 fn login_error_light(s: &mut State) { let mut st = login_base(false); st.login_error = Some("Wrong password. Try again.".into()); *s = st; }
 fn login_error_dark(s: &mut State) { let mut st = login_base(true); st.login_error = Some("Wrong password. Try again.".into()); *s = st; }
 fn login_429_light(s: &mut State) { let mut st = login_base(false); st.login_error = Some("Too many attempts. Wait a minute and try again.".into()); *s = st; }
@@ -303,6 +305,8 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("system-hot-dark", system_hot_dark),
     ("login-light", login_light),
     ("login-dark", login_dark),
+    ("login-typed-light", login_typed_light),
+    ("login-typed-dark", login_typed_dark),
     ("login-error-light", login_error_light),
     ("login-error-dark", login_error_dark),
     ("login-429-light", login_429_light),

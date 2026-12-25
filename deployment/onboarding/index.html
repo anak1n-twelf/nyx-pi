@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Nyx-Pi</title>
+<style>
+:root{--bg:#f3f5f9;--card:#fff;--text:#10141c;--dim:#5b6472;--line:#e3e7ee;--accent:#0a5fe0;--on:#fff;--ok:#0f7b3f;--bad:#b3261e;--field:#f3f5f9}
+@media(prefers-color-scheme:dark){:root{--bg:#0c0f15;--card:#161b24;--text:#eef1f6;--dim:#9aa4b4;--line:#262d3a;--accent:#7db0ff;--on:#08111f;--ok:#5fd693;--bad:#ff9a91;--field:#0f141c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:440px;margin:0 auto;padding:max(28px,env(safe-area-inset-top)) 16px 40px}
+h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.01em}
+p{margin:0 0 16px;color:var(--dim)}
+section[hidden],[hidden]{display:none!important}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;margin:0 0 16px}
+.pad{padding:18px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;min-height:48px;border-radius:12px;border:0;padding:0 18px;background:none}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.main{width:100%;background:var(--accent);color:var(--on);font-weight:600}
+.main:disabled{opacity:.55}
+.plain{width:100%;color:var(--accent);font-weight:600}
+.net{display:flex;width:100%;align-items:center;gap:12px;text-align:left;min-height:58px;border-radius:0;border-bottom:1px solid var(--line)}
+.net:last-child{border-bottom:0}
+.net b{flex:1;font-weight:500;overflow-wrap:anywhere}
+.net small{color:var(--dim)}
+.net:disabled{opacity:.5}
+.bars{display:flex;align-items:flex-end;gap:2px;height:16px}
+.bars i{width:4px;border-radius:1px;background:var(--line)}
+.bars i.on{background:var(--text)}
+label{display:block;font-weight:600;margin:0 0 6px}
+input[type=text],input[type=password]{width:100%;height:50px;border-radius:12px;border:1px solid var(--line);background:var(--field);padding:0 14px;margin:0 0 14px}
+.show{display:flex;gap:10px;align-items:center;font-weight:400;margin:0 0 18px}
+.show input{width:20px;height:20px;accent-color:var(--accent)}
+.note{color:var(--bad);margin:0 0 14px}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{display:flex;gap:12px;align-items:center;min-height:44px;color:var(--dim)}
+.steps li::before{content:"";width:18px;height:18px;border-radius:50%;border:2px solid var(--line);flex:none}
+.steps li.now{color:var(--text);font-weight:600}
+.steps li.now::before{border-color:var(--accent);border-top-color:transparent;animation:spin .9s linear infinite}
+.steps li.done{color:var(--text)}
+.steps li.done::before{border-color:var(--ok);background:var(--ok)}
+@keyframes spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.steps li.now::before{animation:none}}
+.ok{color:var(--ok)}
+h2{font-size:18px;margin:4px 0 12px}
+a.address{color:var(--accent);text-decoration:none}
+.address{display:block;font:600 18px/1.4 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all;margin:0 0 4px}
+#lost{position:sticky;top:0;background:var(--text);color:var(--bg);padding:12px 16px;text-align:center;font-weight:600}
+</style>
+</head>
+<body>
+<div id="lost" role="status" hidden></div>
+<main>
+<section id="login" hidden>
+  <h1 data-t="loginTitle"></h1><p data-t="loginHint"></p>
+  <form class="card pad" id="loginForm">
+    <label for="loginPass" data-t="password"></label><input type="password" id="loginPass" autocomplete="current-password" autocapitalize="none" required>
+    <p class="note" id="loginError" role="alert" hidden></p>
+    <button class="main" data-t="signin"></button>
+  </form>
+</section>
+<section id="choose">
+  <h1 id="chooseTitle"></h1><p id="chooseIntro"></p>
+  <p class="note" id="failed" role="alert" hidden></p>
+  <div id="ready" hidden>
+    <form class="card pad" id="passForm" hidden>
+      <label for="appPass" data-t="appPass"></label><p data-t="appPassHint"></p>
+      <input type="password" id="appPass" autocomplete="new-password" minlength="10" required>
+      <p class="note" id="passError" role="alert" hidden></p>
+      <button class="main" data-t="save"></button>
+    </form>
+    <div class="card pad" id="where">
+      <p data-t="find"></p>
+      <span id="links"></span>
+      <p id="certificate" data-t="certificate"></p>
+      <button type="button" class="plain" id="copy" data-t="copy"></button>
+    </div>
+    <button type="button" class="main" id="finish" data-t="finish"></button>
+  </div>
+  <h2 id="wifiTitle" data-t="wifi" hidden></h2>
+  <div class="card" id="list"></div>
+  <button class="plain" id="other" data-t="other"></button>
+  <button class="plain" id="rescan" data-t="rescan"></button>
+</section>
+<section id="enter" hidden>
+  <h1 id="enterName"></h1><p id="enterHint"></p>
+  <form class="card pad" id="form">
+    <div id="nameBox"><label for="ssid" data-t="name"></label><input type="text" id="ssid" maxlength="32" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
+    <div id="passBox"><label for="pass" data-t="password"></label><input type="password" id="pass" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <label class="show"><input type="checkbox" id="reveal"><span data-t="reveal"></span></label></div>
+    <p class="note" id="formError" role="alert" hidden></p>
+    <button class="main" id="connect" data-t="connect"></button>
+  </form>
+  <button class="plain" id="back" data-t="back"></button>
+</section>
+<section id="joining" hidden>
+  <h1 id="joinName"></h1><p id="joinHint"></p>
+  <div class="card pad"><ol class="steps" aria-live="polite">
+    <li data-step="preparing" data-t="s1"></li><li data-step="connecting" data-t="s2"></li><li data-step="checking" data-t="s3"></li>
+  </ol></div>
+</section>
+<section id="joined" hidden>
+  <h1 class="ok" data-t="done"></h1><p id="doneText"></p>
+</section>
+<section id="bye" hidden><h1 data-t="byeTitle"></h1><p data-t="bye"></p><div class="card pad"><span class="address" id="byeAddress"></span></div></section>
+</main>
+<script>
+const T = {
+en:{title:"Connect your Pi to Wi-Fi",intro:"Pick the network it should use.",other:"Another network",rescan:"Search again",searching:"Searching…",none:"No networks found yet.",
+name:"Network name",password:"Password",reveal:"Show password",connect:"Connect",back:"Back",locked:"Password",free:"Open",company:"Not supported: it asks for a user name",
+openHint:"This network has no password.",passHint:"Type the password of this network.",otherHint:"Type it exactly as it appears on the router.",
+joining:n=>`Connecting to ${n}`,stay:h=>`Stay on ${h}. This page shows how it goes. If your phone leaves it, join it again.`,
+leave:h=>`The network ${h} closes while the Pi connects. If it comes back within two minutes, it didn't work: join it again to see why.`,
+s1:"Getting ready",s2:"Joining the network",s3:"Checking the internet",done:"Connected",
+full:n=>`Your Pi is on ${n} and has internet.`,noNet:n=>`Your Pi is on ${n}, but that network has no internet right now.`,portal:n=>`Your Pi is on ${n}, but that network asks to sign in on a web page before giving internet.`,maybe:n=>`Your Pi is on ${n}.`,
+appPass:"Choose a password for Nyx-Pi",appPassHint:"You will use it to manage the Pi. 10 characters or more.",save:"Save password",
+find:"After leaving this network, open this on your usual network:",certificate:"The browser will warn about the certificate. It is the Pi's own: continue.",copy:"Copy address",copied:"Copied",
+finish:"Finish",loginTitle:"Nyx-Pi password",loginHint:"This Pi already has an owner. Type its password to manage it.",signin:"Sign in",
+here:"Your Pi is connected",byCable:"It is connected by cable.",byWifi:"It is connected by Wi-Fi.",offline:"That network has no internet right now.",wifi:"Connect it to a Wi-Fi",byeTitle:"All set",bye:"The setup network is closing. Go back to your usual Wi-Fi and open:",
+lost:h=>`Waiting for the Pi. Check that you are on ${h}.`,
+e:{password:"The password isn't right. Try again.",address:"The router didn't give the Pi an address. Restart the router or try another network.",missing:"That network is out of reach. Move the Pi closer or check the name.",unknown:"It didn't connect. Try again.",
+short:"A Wi-Fi password has at least 8 characters.",name:"Type the name of the network.",busy:"The Pi is still working on it. Wait a moment.",unsupported:"This network asks for a user name, and that isn't supported.",net:"The Pi didn't answer. Check that you are on its network.",wrong:"That isn't the password.",wait:"Too many tries. Wait a minute.",noapp:"The web app isn't answering yet. Try again in a moment.",weak:"Use 10 characters or more.",set:"This Pi already has a password."}},
+es:{title:"Conecta tu Pi al Wi-Fi",intro:"Elige la red que debe usar.",other:"Otra red",rescan:"Buscar de nuevo",searching:"Buscando…",none:"Aún no aparece ninguna red.",
+name:"Nombre de la red",password:"Contraseña",reveal:"Mostrar contraseña",connect:"Conectar",back:"Volver",locked:"Con contraseña",free:"Abierta",company:"No compatible: pide un usuario",
+openHint:"Esta red no tiene contraseña.",passHint:"Escribe la contraseña de esta red.",otherHint:"Escríbelo tal como aparece en el router.",
+joining:n=>`Conectando a ${n}`,stay:h=>`Quédate en ${h}. Esta página te dirá cómo va. Si el móvil se sale, vuelve a entrar.`,
+leave:h=>`La red ${h} se cierra mientras la Pi se conecta. Si vuelve antes de dos minutos, no ha funcionado: entra otra vez para ver por qué.`,
+s1:"Preparando",s2:"Entrando en la red",s3:"Comprobando internet",done:"Conectada",
+full:n=>`Tu Pi está en ${n} y tiene internet.`,noNet:n=>`Tu Pi está en ${n}, pero esa red no tiene internet ahora mismo.`,portal:n=>`Tu Pi está en ${n}, pero esa red pide iniciar sesión en una página web antes de dar internet.`,maybe:n=>`Tu Pi está en ${n}.`,
+appPass:"Elige una contraseña para Nyx-Pi",appPassHint:"La usarás para manejar la Pi. 10 caracteres o más.",save:"Guardar contraseña",
+find:"Al salir de esta red, abre esto en tu red de siempre:",certificate:"El navegador avisará del certificado. Es el de la propia Pi: continúa.",copy:"Copiar dirección",copied:"Copiada",
+finish:"Terminar",loginTitle:"Contraseña de Nyx-Pi",loginHint:"Esta Pi ya tiene dueño. Escribe su contraseña para manejarla.",signin:"Entrar",
+here:"Tu Pi está conectada",byCable:"Está conectada por cable.",byWifi:"Está conectada por Wi-Fi.",offline:"Esa red no tiene internet ahora mismo.",wifi:"Conéctala a un Wi-Fi",byeTitle:"Todo listo",bye:"La red de configuración se está cerrando. Vuelve a tu Wi-Fi de siempre y abre:",
+lost:h=>`Esperando a la Pi. Comprueba que estás en ${h}.`,
+e:{password:"La contraseña no es correcta. Prueba otra vez.",address:"El router no le ha dado una dirección a la Pi. Reinícialo o prueba otra red.",missing:"Esa red no está al alcance. Acerca la Pi o revisa el nombre.",unknown:"No se ha podido conectar. Prueba otra vez.",
+short:"Una contraseña de Wi-Fi tiene al menos 8 caracteres.",name:"Escribe el nombre de la red.",busy:"La Pi todavía está en ello. Espera un momento.",unsupported:"Esta red pide un usuario y no es compatible.",net:"La Pi no responde. Comprueba que estás en su red.",wrong:"Esa no es la contraseña.",wait:"Demasiados intentos. Espera un minuto.",noapp:"La app web aún no responde. Prueba en un momento.",weak:"Usa 10 caracteres o más.",set:"Esta Pi ya tiene contraseña."}}};
+const lang = (navigator.language || "en").startsWith("es") ? "es" : "en", t = T[lang], $ = id => document.getElementById(id);
+document.documentElement.lang = lang;
+document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+$("chooseTitle").textContent = t.title; $("chooseIntro").textContent = t.intro;
+let view = "choose", picked = null, last = null, hotspot = "NYX-SETUP", misses = 0, timer = 0, listed = "", closing = false, dismissed = false;
+
+function go(name) {
+  if (view === name) return;
+  view = name;
+  for (const s of document.querySelectorAll("section")) s.hidden = s.id !== name;
+  scrollTo(0, 0);
+}
+function note(id, text) { $(id).textContent = text || ""; $(id).hidden = !text; }
+
+async function call(path, body) {
+  const stop = new AbortController(), alarm = setTimeout(() => stop.abort(), 10000);
+  try {
+    const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal:stop.signal} : {signal:stop.signal, cache:"no-store"});
+    return {ok:r.ok, data:await r.json()};
+  } catch { return null; } finally { clearTimeout(alarm); }
+}
+
+// Names come from any router nearby, so they only ever go in as text.
+function row(n) {
+  const b = document.createElement("button"), name = document.createElement("b"), kind = document.createElement("small"), bars = document.createElement("span");
+  b.className = "net"; b.type = "button"; b.disabled = n.security === "unsupported";
+  name.textContent = n.ssid;
+  kind.textContent = n.security === "unsupported" ? t.company : n.security === "open" || n.security === "owe" ? t.free : t.locked;
+  bars.className = "bars"; bars.setAttribute("role", "img"); bars.setAttribute("aria-label", n.signal + "%");
+  [15, 40, 60, 80].forEach((min, i) => { const bar = document.createElement("i"); bar.style.height = 4 + i * 4 + "px"; if (n.signal >= min) bar.className = "on"; bars.append(bar); });
+  b.append(name, kind, bars);
+  b.onclick = () => enter(n);
+  return b;
+}
+
+function enter(n) {
+  picked = n;
+  const open = n && (n.security === "open" || n.security === "owe");
+  $("enterName").textContent = n ? n.ssid : t.other;
+  $("enterHint").textContent = n ? (open ? t.openHint : t.passHint) : t.otherHint;
+  $("nameBox").hidden = !!n; $("passBox").hidden = !!open;
+  $("pass").value = ""; note("formError"); $("connect").disabled = false;
+  go("enter");
+  (n ? (open ? $("connect") : $("pass")) : $("ssid")).focus();
+}
+
+// Where the Pi is: the name, then every address, as links into the web app when it runs.
+function places(s) {
+  const at = h => s.app ? `https://${h}:${s.app}/` : h;
+  const ips = (s.addresses || []).map(a => a.ip);
+  return (ips.length ? [s.name, ...ips] : []).filter(Boolean).map(at);
+}
+
+// The password form, the address and "Finish", on whichever screen is showing.
+function ready(s, screen) {
+  const box = $("ready"), links = places(s);
+  if (box.parentElement.id !== screen) {
+    if (screen === "joined") $("joined").append(box); else $("choose").insertBefore(box, $("wifiTitle"));
+  }
+  box.hidden = !links.length;    // connect first, then choose the password
+  $("where").hidden = !links.length;
+  $("passForm").hidden = !s.needs_password;
+  $("finish").hidden = s.needs_password || !links.length;
+  $("certificate").hidden = !s.app;
+  if ($("links").dataset.list === links.join()) return;
+  $("links").dataset.list = links.join();
+  $("links").replaceChildren(...links.map(url => {
+    const e = document.createElement(s.app ? "a" : "span");
+    e.className = "address"; e.textContent = url; if (s.app) e.href = url;
+    return e;
+  }));
+}
+
+function draw(s) {
+  hotspot = s.hotspot;
+  if (closing) return;
+  if (s.phase === "login") return go("login");
+  if (s.phase === "joining") {
+    dismissed = false;
+    $("joinName").textContent = t.joining(s.ssid);
+    $("joinHint").textContent = (s.stays ? t.stay : t.leave)(hotspot);
+    const items = [...document.querySelectorAll(".steps li")], now = items.findIndex(i => i.dataset.step === s.step);
+    items.forEach((i, k) => i.className = k < now ? "done" : k === now ? "now" : "");
+    return go("joining");
+  }
+  if (s.phase === "joined") {
+    $("doneText").textContent = ({full:t.full, portal:t.portal, limited:t.noNet, none:t.noNet}[s.internet] || t.maybe)(s.ssid);
+    ready(s, "joined");
+    return go("joined");
+  }
+  if (view === "login" || view === "joining" || view === "joined") go("choose");
+  const here = (s.addresses || []).length > 0;
+  $("chooseTitle").textContent = here ? t.here : t.title;
+  $("chooseIntro").textContent = !here ? t.intro : (s.addresses[0].wired ? t.byCable : t.byWifi) + (s.online ? "" : " " + t.offline);
+  $("wifiTitle").hidden = !here;
+  ready(s, "choose");
+  note("failed", s.phase === "failed" && !dismissed ? `${s.ssid}: ${t.e[s.error] || t.e.unknown}` : "");
+  const next = JSON.stringify(s.networks);
+  if (next !== listed) {
+    listed = next;
+    if (s.networks.length) $("list").replaceChildren(...s.networks.map(row));
+    else { const p = document.createElement("p"); p.className = "pad"; p.style.margin = 0; p.textContent = t.none; $("list").replaceChildren(p); }
+  }
+}
+
+async function poll() {
+  clearTimeout(timer);
+  const r = document.hidden ? null : await call("/api/status");
+  if (r && r.ok) { misses = 0; last = r.data; draw(last); } else if (!document.hidden) misses++;
+  $("lost").textContent = t.lost(hotspot);
+  $("lost").hidden = misses < 2 || closing;
+  clearTimeout(timer);
+  if (!closing) timer = setTimeout(poll, view === "joining" || misses ? 1000 : 3000);
+}
+
+$("other").onclick = () => enter(null);
+$("back").onclick = () => go("choose");
+$("reveal").onchange = e => $("pass").type = e.target.checked ? "text" : "password";
+$("rescan").onclick = async () => {
+  const b = $("rescan"); b.disabled = true; b.textContent = t.searching;
+  await call("/api/scan", {}); setTimeout(() => { b.disabled = false; b.textContent = t.rescan; poll(); }, 6000);
+};
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const password = $("pass").value, name = $("ssid").value;
+  if (!picked && !name) return note("formError", t.e.name);
+  $("connect").disabled = true; note("formError");
+  const r = await call("/api/join", picked ? {id:picked.id, password} : {ssid:name, password});
+  $("connect").disabled = false;
+  if (!r) return note("formError", t.e.net);
+  if (!r.ok) return note("formError", t.e[r.data.error] || t.e.unknown);
+  $("pass").value = "";
+  draw({...last, phase:"joining", step:"preparing", ssid:picked ? picked.ssid : name});
+  setTimeout(poll, 800); clearTimeout(timer);
+};
+async function secret(path, input, error) {
+  const r = await call(path, {password:$(input).value});
+  if (!r || !r.ok) return note(error, r ? t.e[r.data.error] || t.e.unknown : t.e.net);
+  $(input).value = ""; note(error); poll();
+}
+$("passForm").onsubmit = e => { e.preventDefault(); secret("/api/password", "appPass", "passError"); };
+$("loginForm").onsubmit = e => { e.preventDefault(); secret("/api/login", "loginPass", "loginError"); };
+$("copy").onclick = () => {
+  // The clipboard API needs https, and this page can't have it.
+  const box = document.createElement("textarea"); box.value = places(last).at(-1) || ""; document.body.append(box); box.select();
+  if (document.execCommand("copy")) $("copy").textContent = t.copied;
+  box.remove();
+};
+$("finish").onclick = async () => {
+  closing = true; $("byeAddress").textContent = places(last).at(-1) || ""; go("bye");
+  await call("/api/finish", {});
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !closing) poll(); });
+poll();
+</script>
+</body>
+</html>

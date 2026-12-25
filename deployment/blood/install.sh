@@ -8,7 +8,9 @@
 # It never touches the network, the Wi-Fi radio or the Wi-Fi recovery services.
 set -euo pipefail
 
-LAN=192.168.1.0/24
+# The network the Pi is on now. Another one: sudo NYX_LAN=10.0.0.0/24 ./install.sh
+IFACE="$(ip -4 route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+LAN="${NYX_LAN:-$(ip -4 route show dev "${IFACE:-wlan0}" scope link proto kernel | awk '{print $1; exit}')}"
 PORT=8443
 DEST=/usr/local/lib/nyx-web
 SITE=/etc/nginx/conf.d/nyx-web.conf
@@ -24,13 +26,16 @@ uninstall() {
     systemctl daemon-reload
     rm -f "$SITE"
     nginx -t -q && systemctl reload nginx
-    ufw delete allow from "$LAN" to any port "$PORT" proto tcp >/dev/null 2>&1 || true
+    for net in "$LAN" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        ufw delete allow from "$net" to any port "$PORT" proto tcp >/dev/null 2>&1 || true
+    done
     rm -rf "$DEST"
     echo "Removed. The Python manager on port 443 is unchanged."
 }
 
 if [[ "${1:-}" == uninstall ]]; then uninstall; exit 0; fi
 
+[[ "$LAN" =~ ^[0-9.]+/[0-9]+$ ]] || { echo "Can't tell which network this is. Set it: sudo NYX_LAN=192.168.1.0/24 $0" >&2; exit 1; }
 for need in nyx-server nyx-terminal templates static web/dist/index.html; do
     [[ -e "$HERE/$need" ]] || { echo "Missing $HERE/$need" >&2; exit 1; }
 done
@@ -54,7 +59,8 @@ systemctl restart nyx-web.service nyx-terminal.socket
 # nginx: go back to what was there if the new site doesn't pass its own test.
 before=""
 if [[ -f "$SITE" ]]; then before="$(mktemp)"; cp "$SITE" "$before"; fi
-install -m 644 "$HERE/nginx/nyx-web.conf" "$SITE"
+sed "s#@LAN@#$LAN#" "$HERE/nginx/nyx-web.conf" >"$SITE"
+chmod 644 "$SITE"
 if ! nginx -t; then
     if [[ -n "$before" ]]; then cp "$before" "$SITE"; else rm -f "$SITE"; fi
     echo "nginx refused the new site, so it was put back as it was." >&2
@@ -63,13 +69,17 @@ fi
 [[ -n "$before" ]] && rm -f "$before"
 systemctl reload nginx
 
-if command -v ufw >/dev/null; then ufw allow from "$LAN" to any port "$PORT" proto tcp comment nyx-web; fi
+if command -v ufw >/dev/null; then
+    for net in "$LAN" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        ufw allow from "$net" to any port "$PORT" proto tcp comment nyx-web >/dev/null 2>&1 || true
+    done
+fi
 
 # The password is chosen in the browser on the first visit; the server only needs a place to keep it.
 install -d -o nyx -g nyx -m 700 /home/nyx/.config /home/nyx/.config/nyx
 
 systemctl --no-pager --lines=0 status nyx-web.service nyx-terminal.socket | grep -E 'nyx-|Active'
-echo "Ready: https://$(ip -4 -o addr show wlan0 | awk '{print $4}' | cut -d/ -f1):$PORT/"
+echo "Ready: https://$(ip -4 -o addr show "${IFACE:-wlan0}" | awk '{print $4}' | cut -d/ -f1):$PORT/"
 if ! runuser -u nyx -- test -e /home/nyx/.config/nyx/password; then
     echo "Open it now and choose the password: until you do, anyone on your network can."
 fi

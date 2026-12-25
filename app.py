@@ -130,7 +130,15 @@ def cached_networks():
         data = json.loads(SCAN_CACHE.read_text())
 
         if isinstance(data, list):
-            return data
+            return [
+                {
+                    "ssid": item["ssid"],
+                    "signal": item.get("signal_percent", 0),
+                    "security": item.get("security") or "Open",
+                    "active": False,
+                }
+                for item in data
+            ]
 
     except Exception:
         pass
@@ -284,9 +292,10 @@ def api_rescan():
 class WifiConnect(BaseModel):
     ssid: str
     password: str = ""
+    hidden: bool = False
 
 
-def start_wifi_connection(ssid, password):
+def start_wifi_connection(ssid, password, hidden):
 
     # Give the browser enough time to receive our response
     # before wlan0 stops being the NYX Setup AP.
@@ -296,11 +305,17 @@ def start_wifi_connection(ssid, password):
         subprocess.run(
             [
                 "sudo",
+                "-n",
                 "/usr/local/sbin/nyx-wifi-connect",
-                ssid,
-                password,
             ],
-            timeout=45,
+            # By stdin: arguments end up in the process list and sudo's log.
+            input=json.dumps({
+                "ssid": ssid,
+                "password": password,
+                "hidden": hidden,
+            }),
+            text=True,
+            timeout=180,
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -338,10 +353,17 @@ def api_connect(
             detail="SSID is too long.",
         )
 
+    if req.password and not 8 <= len(req.password) <= 64:
+        raise HTTPException(
+            status_code=400,
+            detail="A Wi-Fi password has at least 8 characters.",
+        )
+
     background_tasks.add_task(
         start_wifi_connection,
         ssid,
         req.password,
+        req.hidden,
     )
 
     return {

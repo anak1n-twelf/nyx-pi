@@ -14,6 +14,59 @@ function esc(text) {
 }
 
 
+function networkButton(network) {
+
+    // Names come from any router nearby, so they only ever go in as text.
+    const line = (name, text) => {
+
+        const e =
+            document.createElement("div");
+
+        e.className = name;
+        e.textContent = text;
+
+        return e;
+
+    };
+
+    const button =
+        document.createElement("button");
+
+    const names =
+        document.createElement("div");
+
+    button.className = "network";
+
+    names.append(
+        line("ssid", network.ssid),
+        line("meta", network.security)
+    );
+
+    button.append(
+        names,
+        line("signal", `${network.signal}%`)
+    );
+
+    button.addEventListener(
+        "click",
+        () => chooseNetwork(network.ssid)
+    );
+
+    return button;
+
+}
+
+
+function showNotice(text) {
+
+    document.getElementById(
+        "networks"
+    ).innerHTML =
+        `<div class="heading"><p>${esc(text)}</p></div>`;
+
+}
+
+
 async function loadNetworks() {
 
     try {
@@ -24,65 +77,25 @@ async function loadNetworks() {
         const data =
             await r.json();
 
+        if (!data.networks.length) {
 
-        let html = "";
+            showNotice("No networks found. Use \"Other network\".");
 
+            return;
 
-        data.networks.forEach(
-            network => {
-
-                html += `
-
-                <button
-                    class="network"
-                    onclick='chooseNetwork(
-                        ${JSON.stringify(network.ssid)}
-                    )'>
-
-                    <div>
-
-                        <div class="ssid">
-
-                            ${esc(network.ssid)}
-
-                        </div>
-
-                        <div class="meta">
-
-                            ${esc(network.security)}
-
-                        </div>
-
-                    </div>
-
-                    <div class="signal">
-
-                        ${network.signal}%
-
-                    </div>
-
-                </button>
-
-                `;
-
-            }
-        );
-
+        }
 
         document.getElementById(
             "networks"
-        ).innerHTML =
-            html ||
-            '<div class="heading"><p>No saved scan results found.</p></div>';
+        ).replaceChildren(
+            ...data.networks.map(networkButton)
+        );
 
     }
 
     catch(error) {
 
-        document.getElementById(
-            "networks"
-        ).innerHTML =
-            '<div class="heading"><p>Unable to load networks.</p></div>';
+        showNotice("Unable to load networks.");
 
     }
 
@@ -204,7 +217,8 @@ async function connectWifi() {
 
                     body:JSON.stringify({
                         ssid:ssid,
-                        password:password
+                        password:password,
+                        hidden:!selectedSSID
                     })
                 }
             );
@@ -248,8 +262,9 @@ async function connectWifi() {
             "Connecting to <b>" +
             esc(ssid) +
             "</b>.<br><br>" +
-            "The NYX-SETUP network will disappear.<br>" +
-            "Check the Raspberry Pi display for its new IP address.";
+            "The NYX-SETUP network will disappear.<br><br>" +
+            "If it comes back in a minute, the password was wrong: " +
+            "join it again and retry.";
 
     }
 

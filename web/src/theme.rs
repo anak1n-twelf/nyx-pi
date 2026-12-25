@@ -48,27 +48,7 @@ impl ThemeChoice {
             Self::Auto => "auto",
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Light => "Light",
-            Self::Dark => "Dark",
-            Self::Auto => "Auto",
-        }
-    }
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::Light => ICON_SUN,
-            Self::Dark => ICON_MOON,
-            Self::Auto => ICON_AUTO,
-        }
-    }
-    pub fn next(self) -> Self {
-        match self {
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Auto,
-            Self::Auto => Self::Light,
-        }
-    }
+
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,9 +129,7 @@ pub const ICON_REFRESH: &str = "\u{f021}";
 pub const ICON_LOCK: &str = "\u{f023}";
 pub const ICON_SHIELD: &str = "\u{f132}";
 pub const ICON_GEAR: &str = "\u{f013}";
-pub const ICON_SUN: &str = "\u{f185}";
 pub const ICON_MOON: &str = "\u{f186}";
-pub const ICON_AUTO: &str = "\u{f042}";
 pub const ICON_CHECK: &str = "\u{f00c}";
 pub const ICON_CLOSE: &str = "\u{f00d}";
 pub const ICON_WARN: &str = "\u{f071}";

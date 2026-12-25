@@ -56,6 +56,16 @@ def valid_ssid(value):
     )
 
 
+def readable(ssid):
+    """`iw` writes accents and symbols as \\xNN bytes; turn them back into text."""
+    raw = re.sub(
+        rb"\\x([0-9a-f]{2})",
+        lambda m: bytes([int(m.group(1), 16)]),
+        ssid.encode(),
+    )
+    return raw.decode("utf-8", "replace").strip("\0")
+
+
 def scan():
     result = run(
         ["iw", "dev", "wlan0", "scan"],
@@ -74,7 +84,7 @@ def scan():
 
     for block in blocks:
         sm = re.search(
-            r"^\s*SSID:\s*(.*)$",
+            r"^\s*SSID:[ \t]*(.*)$",
             block,
             re.M,
         )
@@ -82,7 +92,7 @@ def scan():
         if not sm:
             continue
 
-        ssid = sm.group(1).strip()
+        ssid = readable(sm.group(1).strip())
 
         if not ssid:
             continue

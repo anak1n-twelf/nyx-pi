@@ -71,7 +71,7 @@ pub fn sunken(p: &Palette, e: El) -> El {
 }
 
 /// The last backdrop drawn, with the size and colours it was drawn for.
-type Baked = ((u32, u32, bool, &'static str), Pixels);
+type Baked = ((u32, u32, bool, &'static str, bool), Pixels);
 
 thread_local! {
     static BACKDROP: RefCell<Option<Baked>> = const { RefCell::new(None) };
@@ -81,9 +81,19 @@ fn srgb8(c: Color) -> [f32; 3] {
     [c.r, c.g, c.b].map(|v| 255.0 * if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
 }
 
+/// Offset from the centre, radius and sRGB colour of each shape behind the login card.
+const AURA: [(f32, f32, f32, [f32; 3]); 3] = [
+    (-140.0, -90.0, 150.0, [59.0, 130.0, 246.0]),
+    (150.0, -20.0, 135.0, [139.0, 92.0, 246.0]),
+    (-20.0, 120.0, 120.0, [45.0, 212.0, 191.0]),
+];
+
+/// Where each of those colours sits once signed in, as a fraction of the window.
+const EDGES: [(f32, f32); 3] = [(0.0, 0.0), (1.0, 0.3), (0.45, 1.05)];
+
 /// Paints the backdrop into pixels. Rune's web renderer does not dither gradients, so wide faint
 /// ones show rings; one grey level of noise per pixel hides them.
-fn bake_backdrop(p: &Palette, w: u32, h: u32) -> Pixels {
+fn bake_backdrop(p: &Palette, w: u32, h: u32, aura: f32) -> Pixels {
     let side = w.max(h) as f32;
     let falloff = |len: u32, centre: f32, sigma: f32| -> Vec<f32> {
         (0..len).map(|i| (-((i as f32 - centre) / sigma).powi(2)).exp()).collect()
@@ -100,9 +110,37 @@ fn bake_backdrop(p: &Palette, w: u32, h: u32) -> Pixels {
             seed ^= seed << 5;
             let noise = ((seed & 0xFFFF) + (seed >> 16)) as f32 / 65_535.0 - 1.0;
             let (ka, kb) = (p.cloud_a.a * ax[x] * ay[y], p.cloud_b.a * bx[x] * by[y]);
+            let mut px = [0.0_f32; 3];
             for i in 0..3 {
                 let v = bg[i] + (a[i] - bg[i]) * ka;
-                out.push((v + (b[i] - v) * kb + noise + 0.5) as u8);
+                px[i] = v + (b[i] - v) * kb;
+            }
+            // Soft colour shapes around the middle, for the login glass to fog over.
+            if aura > 0.0 {
+                for (dx, dy, r, rgb) in AURA {
+                    let ox = x as f32 - (w as f32 * 0.5 + dx * aura);
+                    let oy = y as f32 - (h as f32 * 0.5 + dy * aura);
+                    let t = ((r * aura * 1.75 - (ox * ox + oy * oy).sqrt()) / (r * aura * 1.6)).clamp(0.0, 1.0);
+                    let k = t * t * (3.0 - 2.0 * t) * if p.dark { 0.16 } else { 0.20 };
+                    for i in 0..3 {
+                        px[i] += (rgb[i] - px[i]) * k;
+                    }
+                }
+            }
+            // Signed in: the same colours, barely there and only along the edges.
+            if aura == 0.0 {
+                for (&(fx, fy), (_, _, _, rgb)) in EDGES.iter().zip(AURA) {
+                    let ox = x as f32 - w as f32 * fx;
+                    let oy = y as f32 - h as f32 * fy;
+                    let t = (1.0 - (ox * ox + oy * oy).sqrt() / (side * 0.46)).clamp(0.0, 1.0);
+                    let k = t * t * (3.0 - 2.0 * t) * if p.dark { 0.06 } else { 0.07 };
+                    for i in 0..3 {
+                        px[i] += (rgb[i] - px[i]) * k;
+                    }
+                }
+            }
+            for v in px {
+                out.push((v + noise + 0.5) as u8);
             }
             out.push(255);
         }
@@ -115,16 +153,17 @@ pub fn glass_strong(p: &Palette, radius: f32) -> El {
 }
 
 /// A neutral backdrop: a breath of accent light from above, a little shade below.
-pub fn backdrop(p: &Palette, w: f32, h: f32) -> El {
+pub fn backdrop(p: &Palette, w: f32, h: f32, aura: bool) -> El {
     // Whole steps of 64 points, so dragging the window edge does not repaint on every frame;
     // very large windows are painted at half size.
     let step = |v: f32| ((v.clamp(64.0, 7680.0) / 64.0).ceil() * 64.0) as u32;
     let (fw, fh) = (step(w), step(h));
     let div = if fw * fh > 2_500_000 { 2 } else { 1 };
-    let id = (fw / div, fh / div, p.dark, p.accent.key());
+    let id = (fw / div, fh / div, p.dark, p.accent.key(), aura);
+    let scale = if aura { 1.0 / div as f32 } else { 0.0 };
     let pixels = BACKDROP.with_borrow_mut(|slot| match slot {
         Some((have, pixels)) if *have == id => pixels.clone(),
-        _ => slot.insert((id, bake_backdrop(p, id.0, id.1))).1.clone(),
+        _ => slot.insert((id, bake_backdrop(p, id.0, id.1, scale))).1.clone(),
     });
     el()
         .key("backdrop")

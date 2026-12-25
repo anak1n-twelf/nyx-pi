@@ -1,6 +1,6 @@
 # Preparación para Raspberry Pi
 
-Esta copia se ha probado en una Raspberry Pi 4 con Omarchy/Linux ARM64: el manager, la API REST, el escaneo Wi-Fi y la terminal WebSocket responden a través de Nginx con TLS y autenticación Basic. La pantalla física y el watchdog de recuperación no se han habilitado en esta instalación.
+Esta copia se ha probado en una Raspberry Pi 4 con Omarchy/Linux ARM64: el manager, la API REST, el escaneo Wi-Fi y la terminal WebSocket responden a través de Nginx con TLS y autenticación Basic. La pantalla física no se ha habilitado en esta instalación.
 
 ## Comprobación inicial sin cambios
 
@@ -23,14 +23,13 @@ Para estudiar las dependencias sin modificar el Python del sistema, se puede cre
 - El firewall debe permitir `443/tcp` únicamente desde la LAN confiable.
 - Las credenciales web, el archivo htpasswd y la clave privada TLS viven en `/etc/nyx-manager` y nunca en el repositorio.
 - El usuario `nyx` solo recibe reglas sudoers para helpers concretos; no debe tener sudo general.
-- Deja `nyx-wifi-watchdog` y `nyx-display` deshabilitados hasta comprobar sus dependencias y hardware.
+- Instala el onboarding Wi-Fi sin pantalla con `deployment/onboarding/install.sh`; no actives `nyx-wifi-watchdog` a mano. Deja `nyx-display` deshabilitado hasta comprobar el hardware.
+- En `deployment/nginx/nyx`, cambia `192.168.1.0/24` por tu red.
 
 ## Bloqueos antes del despliegue
 
-- **Seguridad:** el servicio web existente escucha en todas las interfaces y ofrece una terminal de comandos sin autenticación suficiente. El proxy nginx tampoco configura autenticación ni TLS. Las comprobaciones de IP y origen no son una barrera de autenticación, y se confía en cabeceras reenviadas por el cliente. No lo exponga a Internet ni a redes compartidas; corregir autenticación, confianza en proxy y acceso a API/WebSocket antes de desplegarlo. Enlazar Uvicorn a loopback por sí solo no protege nginx.
-- **Escaneo Wi-Fi incompleto:** el código y el watchdog esperan `/usr/local/sbin/nyx-wifi-scan`, pero el helper no está incluido en este repositorio. El escaneo y la caché para recuperación no están completos; la API puede informar éxito aunque el comando falle.
-- **Recuperación no provisionada:** se requiere crear y comprobar manualmente el perfil NetworkManager `nyx-setup` y la configuración local descrita en `deployment/config/recovery-network.md`. El repositorio no incluye un instalador completo. Mantenga acceso físico o por Ethernet antes de experimentar con Wi-Fi.
-- **Cambio de Wi-Fi:** el helper actual puede eliminar el perfil previo del mismo SSID si falla la conexión y pasa la contraseña como argumento de proceso. Revisar y corregir antes de usarlo con credenciales reales.
-- **Despliegue incompleto:** hay que revisar rutas, permisos, reglas sudoers, helpers, unidad de pantalla y configuración de red frente al sistema objetivo. No copie ni habilite indiscriminadamente las unidades incluidas.
+- **Seguridad:** el manager de Python no tiene login propio y ofrece una terminal. Úsalo solo detrás del nginx incluido, que pone TLS, contraseña y el límite a la red local. No lo expongas a Internet ni a redes compartidas.
+- **Onboarding y recuperación Wi-Fi:** `deployment/onboarding/install.sh` (necesita `dnsmasq`, `iw` y NetworkManager). Consulta `deployment/config/recovery-network.md`.
+- **Sin instalador del manager:** hay que copiar a mano las rutas, permisos, reglas sudoers, helpers y unidades, y revisarlos frente a tu sistema. No copies ni habilites las unidades sin mirarlas.
 
 No almacene credenciales en el repositorio. Haga una copia de seguridad y pruebe primero en una Pi de laboratorio, con acceso local y una red aislada.

@@ -652,11 +652,6 @@ pub fn set_accent(s: &mut State, accent: Accent, _tx: &mut Tx) {
     store_prefs(s.theme, accent);
 }
 
-pub fn cycle_theme(s: &mut State, _tx: &mut Tx) {
-    let next = s.theme.next();
-    s.theme = next;
-    store_prefs(next, s.accent);
-}
 
 // ---------------------------------------------------------------- network handlers
 
@@ -883,29 +878,26 @@ fn brand(p: &Palette) -> El {
     text("Nyx-Pi").font(font(TEXT_TITLE, 700.0).tracking(-0.3)).color(p.text)
 }
 
-pub(crate) fn theme_segment_active(p: &Palette, active: ThemeChoice) -> El {
-    let mut seg = sunken(p, row().w_full().gap(2.0).padding(2.0).radius(10.0).fill(p.segment_track));
-    for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::Auto] {
-        let on = choice == active;
-        let item = row()
-            .key(format!("theme-{}", choice.key()))
-            .role("button")
-            .label(format!("{} theme", choice.label()))
-            .focusable(true)
-            .press_on_return()
-            .hit()
-            .grow(1.0)
-            .h(28.0)
-            .radius(8.0)
-            .gap(4.0)
-            .items_center()
-            .justify_center()
-            .on_press(move |s: &mut State, tx: &mut Tx| set_theme(s, choice, tx));
-        let item = if on { raised(p, item) } else { item.hover(p.row_hover) };
-        let fg = if on { p.text } else { p.text_secondary };
-        seg = seg.child(item.child(icon(choice.icon(), 10.0, fg)).child(txt(choice.label(), TEXT_META, if on { 700.0 } else { 400.0 }, fg)));
+/// One button for day and night: it shows the sun in the dark and the moon in the light.
+/// Until it is pressed the app follows the system.
+pub(crate) fn theme_toggle(p: &Palette, size: f32) -> El {
+    let (next, glyph, label) = if p.dark {
+        (ThemeChoice::Light, "", "Switch to day")
+    } else {
+        (ThemeChoice::Dark, ICON_MOON, "Switch to night")
+    };
+    let mut button = icon_button(p, "theme-toggle", glyph, label, size);
+    // The font's sun reads as a cog at this size, so it is drawn: a disc with eight round rays.
+    if p.dark {
+        let dot = |x: f32, y: f32, d: f32| el().absolute(x - d / 2.0, y - d / 2.0).size(d, d).radius(d / 2.0).fill(p.text).a11y_hidden();
+        let c = size / 2.0;
+        button = button.child(dot(c, c, 8.0));
+        for i in 0..8 {
+            let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            button = button.child(dot(c + cos * 7.5, c + sin * 7.5, 2.2));
+        }
     }
-    seg
+    button.on_press(move |s: &mut State, tx: &mut Tx| set_theme(s, next, tx))
 }
 
 pub(crate) fn accent_picker(p: &Palette, compact: bool) -> El {
@@ -966,7 +958,7 @@ fn sidebar(s: &State, p: &Palette, _w: f32, h: f32) -> El {
         .child(el().px(8.0).pt(6.0).pb(20.0).child(brand(p)))
         .child(nav_col)
         .child(el().grow(1.0).min_h(8.0))
-        .child(el().px(2.0).pb(8.0).child(theme_segment_active(p, s.theme)))
+        .child(row().px(2.0).pb(8.0).justify_center().child(theme_toggle(p, 36.0)))
         .child(button(p, "sign-out", "Sign out", BtnKind::Ghost, Some(ICON_SIGNOUT)).w_full().on_press(logout));
     side
 }
@@ -981,7 +973,7 @@ fn compact_top(s: &State, p: &Palette) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], p.divider)
         .child(text(s.page.title().to_string()).font(font(TEXT_TITLE, 700.0).tracking(-0.2)).color(p.text))
         .child(el().grow(1.0))
-        .child(icon_button(p, "theme-cycle", s.theme.icon(), &format!("Theme: {}. Switch theme", s.theme.label()), 36.0).on_press(cycle_theme))
+        .child(theme_toggle(p, 36.0))
 }
 
 fn compact_nav(s: &State, p: &Palette) -> El {
@@ -1031,10 +1023,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let p = Palette::new(dark, s.accent);
     let narrow = w < 760.0;
-    let mut root = el().key("root").size(w, h).fill(p.bg).child(backdrop(&p, w, h));
+    let mut root = el().key("root").size(w, h).fill(p.bg).child(backdrop(&p, w, h, s.session_phase == SessionPhase::Checking || !s.authenticated));
 
     if s.session_phase == SessionPhase::Checking {
-        root = root.child(pages::login::checking_view(&p, w, h, narrow, s.theme));
+        root = root.child(pages::login::checking_view(&p, w, h, narrow));
         return root;
     }
     if !s.authenticated {
