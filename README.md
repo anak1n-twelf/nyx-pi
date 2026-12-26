@@ -50,7 +50,7 @@ This is done once, by whoever prepares the SD card. Tested on a Raspberry Pi 4 w
 ### 1. Packages
 
 ```bash
-sudo pacman -S --needed networkmanager dnsmasq iw iproute2 nginx openssl sudo python nftables qrencode bluez bluez-utils
+sudo pacman -S --needed networkmanager dnsmasq iw iproute2 nginx openssl sudo python nftables qrencode bluez bluez-utils clang lld
 ```
 
 NetworkManager must manage the Wi-Fi interface, which has to be `wlan0` (the web app only supports that name), and `nginx.conf` must include `/etc/nginx/conf.d/*.conf` inside `http { }`. `qrencode` is optional. `nftables` is strongly recommended: without it, SSH and every other service on the Pi can be reached from the open hotspot. For the Bluetooth page, also run `sudo systemctl enable --now bluetooth`.
