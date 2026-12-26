@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 
 import json
 import re
@@ -51,7 +51,8 @@ def channel(freq):
 def valid_ssid(value):
     return (
         isinstance(value, str)
-        and 0 < len(value) <= 32
+        and 0 < len(value.encode()) <= 32
+        and not value.startswith("-")
         and not any(ord(ch) < 32 for ch in value)
     )
 

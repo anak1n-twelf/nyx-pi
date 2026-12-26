@@ -195,15 +195,14 @@ pub fn overview(cpu: f64) -> Overview needs { std.sys.Fs, std.sys.Process } {
     commands.push(["bluetoothctl", "devices", "Paired"])
     commands.push(["bluetoothctl", "devices", "Connected"])
     commands.push(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"])
-    commands.push(["systemctl", "is-active", "sshd", "ssh", "nyx-manager.service", "nyx-display.service", "nyx-wifi-watchdog.service"])
+    commands.push(["systemctl", "is-active", "sshd", "ssh", "nyx-web.service", "nyx-onboard.service"])
     commands.push(["df", "-B1", "--output=used,size", "/"])
     let out = outputs(commands)
 
     let units = out[8].lines()
     let ssh = units.get_cloned(0) == .Some("active") || units.get_cloned(1) == .Some("active")
     let manager = units.get_cloned(2) == .Some("active")
-    let display_on = units.get_cloned(3) == .Some("active")
-    let watchdog = units.get_cloned(4) == .Some("active")
+    let recovery_ready = units.get_cloned(3) == .Some("active")
 
     let memory = slurp("/proc/meminfo")
     let total = number(word_at(field(memory, "MemTotal:"), 0)) * 1024.0
@@ -246,13 +245,13 @@ pub fn overview(cpu: f64) -> Overview needs { std.sys.Fs, std.sys.Process } {
             paired_names: paired,
             connected_names: connected,
         },
-        display: display(display_on),
+        display: display(false),
         recovery: Recovery {
-            ready: watchdog,
+            ready: recovery_ready,
             active: out[7].lines().contains("nyx-setup"),
             ssid: or_else(unquote(field(setup, "SETUP_SSID=")), "NYX Setup"),
             ip: or_else(unquote(field(setup, "SETUP_IP=")), "10.42.0.1"),
         },
-        services: Services { ssh, manager, display: display_on, recovery: watchdog },
+        services: Services { ssh, manager, display: false, recovery: recovery_ready },
     }
 }

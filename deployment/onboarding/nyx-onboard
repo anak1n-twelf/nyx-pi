@@ -311,7 +311,8 @@ def write_settings(ssid, claimed):
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
     temporary = ENV_FILE.with_suffix(".new")
     temporary.unlink(missing_ok=True)
-    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "w") as handle:
+        os.fchmod(handle.fileno(), 0o644)       # nothing secret; the web app shows the hotspot's name
         handle.write(f"SETUP_SSID={ssid}\nSETUP_CLAIMED={int(claimed)}\nSETUP_IP={AP_IP}\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -325,6 +326,11 @@ def settings():
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", ssid):
         ssid = "NYX-SETUP-" + "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(4))
         write_settings(ssid, claimed)
+    else:
+        try:
+            os.chmod(ENV_FILE, 0o644)           # earlier versions wrote it private
+        except OSError:
+            pass
     return ssid, claimed
 
 

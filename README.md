@@ -53,7 +53,7 @@ This is done once, by whoever prepares the SD card. Tested on a Raspberry Pi 4 w
 sudo pacman -S --needed networkmanager dnsmasq iw iproute2 nginx openssl sudo python nftables qrencode bluez bluez-utils
 ```
 
-NetworkManager must manage the Wi-Fi interface (`wlan0` or `wlan1`), and `nginx.conf` must include `/etc/nginx/conf.d/*.conf` inside `http { }`. `nftables` and `qrencode` are optional.
+NetworkManager must manage the Wi-Fi interface, which has to be `wlan0` (the web app only supports that name), and `nginx.conf` must include `/etc/nginx/conf.d/*.conf` inside `http { }`. `qrencode` is optional. `nftables` is strongly recommended: without it, SSH and every other service on the Pi can be reached from the open hotspot. For the Bluetooth page, also run `sudo systemctl enable --now bluetooth`.
 
 ### 2. Build the web app (on Windows)
 
@@ -62,7 +62,7 @@ Needs [rustup](https://rustup.rs) and `wasm-bindgen` 0.2.129:
 ```powershell
 cargo install wasm-bindgen-cli --version 0.2.129 --locked
 cd web
-.\build.ps1
+.\build.ps1     # if scripts are blocked: powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Copy the repository, including `web/dist`, to the Pi.
@@ -73,6 +73,7 @@ Needs the [Blood](https://blood-lang.org) toolchain 0.0.19. `BLOOD_CPU=cortex-a7
 
 ```bash
 export BLOOD_CPU=cortex-a72
+export BLOOD_TOOLCHAIN=0.0.19   # newer Blood releases refuse the project without this
 (cd server && blood build nyx.main -o nyx-server)
 (cd terminal && blood build nyxterm.main -o nyx-terminal)
 ```
@@ -113,13 +114,14 @@ Saved Wi-Fi networks are kept.
 Read this before using it.
 
 - The setup hotspot is **open** and its page is plain HTTP. Someone nearby who is listening can read the passwords typed there.
-- Until a password is chosen, anyone near the Pi can choose it. Set it up as soon as you power it on.
-- The web app gives a terminal on the Pi. It accepts private network addresses only. Do not expose it to the internet.
+- Until a password is chosen, anyone near the Pi, or on the same network, can choose it. Set it up as soon as you power it on.
+- The web app gives a terminal on the Pi. It accepts private network addresses and the network it was installed on. Do not expose it to the internet, and do not install it on a network you don't trust.
 - The server is built with Blood, which is early pre-alpha and whose cryptography is unaudited.
 - To test for internet access the Pi opens a connection to `1.1.1.1`, `8.8.8.8` or `9.9.9.9` on port 443.
 
 ## Known limitations
 
+- While the web app joins a Wi-Fi network, its password is briefly visible to other local users in the process list.
 - The server has three shared workers, so slow requests can make the web app unresponsive.
 - Failed sign-ins share one rate limit, so someone guessing also delays the owner.
 - A power cut while the password is being saved can leave it unusable. Use the SD card reset.

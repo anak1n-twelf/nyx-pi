@@ -51,7 +51,7 @@ if ((${#missing[@]})); then
     if command -v apt-get >/dev/null 2>&1; then
         echo "Run: sudo apt-get update && sudo apt-get install -y dnsmasq-base iproute2 iw" >&2
     elif command -v pacman >/dev/null 2>&1; then
-        echo "Run: sudo pacman -S --needed dnsmasq iproute2 iw" >&2
+        echo "Run: sudo pacman -S --needed python dnsmasq iproute2 iw" >&2
     fi
     exit 1
 fi

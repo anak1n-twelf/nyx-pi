@@ -7,7 +7,7 @@ Contract between the server (`server/`, Blood 0.0.19) and the web app (`web/`, R
 - Session cookie: `nyx_session`, 32 random bytes in hex, `HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`, plus `Secure` when `X-Forwarded-Proto` is `https`. Sessions live in memory; the server stores only a hash of each token.
 - Every `POST` must carry the header `X-Nyx: 1` and, when `Origin` is present, an `Origin` whose host equals `Host`. Otherwise `403`. `/ws/terminal` requires a matching `Origin`.
 - Errors are `{"error": "<short text for a person>"}` with a 4xx or 5xx status.
-- The Wi-Fi radio can't be turned off. Wi-Fi onboarding belongs to the separate `nyx-onboard` daemon; this server never changes Wi-Fi.
+- The Wi-Fi radio can't be turned off. Wi-Fi onboarding belongs to the separate `nyx-onboard` daemon; this server never manages the hotspot; it only joins networks you pick in the Network page.
 - There is no Display page or API. The `display` part of `/api/overview` stays for the old page only.
 
 ## Routes

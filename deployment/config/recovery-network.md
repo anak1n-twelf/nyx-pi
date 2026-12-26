@@ -39,7 +39,7 @@ sudo bash deployment/onboarding/install.sh
 sudo nyx-onboard label       # hotspot name and QR code
 sudo nyx-onboard open        # open hotspot now without dropping the current Wi-Fi
 sudo bash deployment/onboarding/install.sh uninstall
-journalctl -u nyx-onboard -t nyx-wifi
+journalctl -u nyx-onboard
 ```
 
 Install needs `dnsmasq` and `iw`; `nft` and `qrencode` are optional.

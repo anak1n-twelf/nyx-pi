@@ -69,7 +69,7 @@ if (Test-Path (Join-Path $stage 'snippets')) {
 foreach ($name in @('index.html', 'app.css', 'main.js')) {
     Copy-Item (Join-Path $root "static\$name") $dist
 }
-foreach ($font in @('OpenMono-Regular.ttf', 'OpenMono-Bold.ttf', 'OpenMono-Italic.ttf', 'OpenMono-Icons.ttf', 'OpenMono-OFL.txt')) {
+foreach ($font in @('OpenMono-Regular.ttf', 'OpenMono-Bold.ttf', 'OpenMono-Italic.ttf', 'OpenMono-Icons.ttf', 'OpenMono-OFL.txt', 'OpenMono-Icons-NOTICES.md')) {
     Copy-Item (Join-Path $root "fonts\$font") (Join-Path $dist 'fonts')
 }
 Remove-Item $stage -Recurse -Force

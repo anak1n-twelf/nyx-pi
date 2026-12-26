@@ -25,7 +25,7 @@ uninstall() {
     for unit in "${UNITS[@]}"; do rm -f "/etc/systemd/system/$unit"; done
     systemctl daemon-reload
     rm -f "$SITE"
-    nginx -t -q && systemctl reload nginx
+    nginx -t -q && systemctl reload nginx || true
     for net in "$LAN" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
         ufw delete allow from "$net" to any port "$PORT" proto tcp >/dev/null 2>&1 || true
     done
@@ -37,7 +37,8 @@ uninstall() {
 if [[ "${1:-}" == uninstall ]]; then uninstall; exit 0; fi
 
 [[ "$LAN" =~ ^[0-9.]+/[0-9]+$ ]] || { echo "Can't tell which network this is. Set it: sudo NYX_LAN=192.168.1.0/24 $0" >&2; exit 1; }
-for need in nyx-server nyx-terminal web/dist/index.html nyx-network-live nyx-network-live.sudoers; do
+for need in nyx-server nyx-terminal web/dist/index.html nyx-network-live nyx-network-live.sudoers \
+    nginx/nyx-web.conf systemd/nyx-web.service systemd/nyx-terminal.socket systemd/nyx-terminal@.service; do
     [[ -e "$HERE/$need" ]] || { echo "Missing $HERE/$need" >&2; exit 1; }
 done
 for bin in nginx openssl sudo visudo nmcli iw python3 useradd; do
@@ -102,7 +103,7 @@ fi
 # The password is chosen in the browser on the first visit; the server only needs a place to keep it.
 install -d -o nyx -g nyx -m 700 /home/nyx/.config /home/nyx/.config/nyx
 
-systemctl --no-pager --lines=0 status nyx-web.service nyx-terminal.socket | grep -E 'nyx-|Active'
+systemctl --no-pager --lines=0 status nyx-web.service nyx-terminal.socket | grep -E 'nyx-|Active' || true
 echo "Ready: https://$(ip -4 -o addr show "${IFACE:-wlan0}" | awk '{print $4}' | cut -d/ -f1):$PORT/"
 if ! runuser -u nyx -- test -e /home/nyx/.config/nyx/password; then
     echo "Open it now and choose the password: until you do, anyone on your network can."
